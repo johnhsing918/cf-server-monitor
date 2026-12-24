@@ -1,6 +1,6 @@
 // Koala v49 premium minimal
 (function(){if(window.__koalaV49)throw new Error('koala-duplicate');window.__koalaV49=1;
-var _MO=window.MutationObserver;window.MutationObserver=function(cb){var t=null;return new _MO(function(m,o){if(t)return;t=setTimeout(function(){t=null;try{cb(m,o)}catch(e){}},350);});};
+var _MO=window.MutationObserver;window.MutationObserver=function(cb){var t=null;return new _MO(function(m,o){if(t)return;t=setTimeout(function(){t=null;try{cb(m,o)}catch(e){}},900);});};
 var IDS=['koala-visitor','koala-globe','koala-overview','koala-arena','koala-funbar','koala-story','koala-sky','koala-sparkles','koala-top','koala-intro-v37','koala-prepaint'];
 function dedupe(){IDS.forEach(function(id){var all=document.querySelectorAll('#'+id);for(var i=1;i<all.length;i++)all[i].remove();});}
 function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v.parentNode&&v.parentNode.firstElementChild!==v){var a=document.querySelector('.terminal-header,.main-panel,.nav-area,.global-stats');if(a&&a.parentNode===v.parentNode)v.parentNode.insertBefore(v,a);else v.parentNode.insertBefore(v,v.parentNode.firstChild);}}document.addEventListener('DOMContentLoaded',order);[300,1000,2500,5000].forEach(function(ms){setTimeout(order,ms)});})();
