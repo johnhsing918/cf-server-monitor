@@ -1,0 +1,39 @@
+#!name=小考拉面板（臺灣繁體）
+#!desc=小考拉臺灣繁體面板集：網路資訊、節點、純淨度、網速、串流、天氣等。台灣一律 🇹🇼 青天白日滿地紅。
+#!category=小考拉
+#!author=Muse for 小考拉
+
+[MITM]
+hostname = %APPEND% net-lsp-x.com
+
+[Panel]
+網路資訊面板 = script-name=網路資訊面板,update-interval=-1
+節點IP純淨度 = script-name=節點IP純淨度,update-interval=300
+節點資訊 = script-name=節點資訊,update-interval=60
+網速測試 = script-name=網速測試,update-interval=-1
+串流媒體解鎖檢測 = script-name=串流媒體解鎖檢測,update-interval=600
+今日天氣 = script-name=今日天氣,update-interval=1800
+網路介面資訊 = script-name=網路介面資訊,update-interval=1
+活躍請求 = script-name=活躍請求,update-interval=1
+網路連通性測試 = script-name=網路連通性測試,update-interval=60
+規則匹配時間 = script-name=規則匹配時間,update-interval=3600
+節假日資訊 = script-name=節假日資訊,update-interval=3600
+Surge Pro = script-name=Surge Pro,update-interval=60
+DNS清除 = script-name=DNS清除,update-interval=600
+
+[Script]
+網路資訊請求 = type=http-request,pattern=^https?:\/\/net-lsp-x\.com,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/network-info-tw.js,timeout=120
+網路資訊變化 = type=event,event-name=network-changed,timeout=120,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/network-info-tw.js,argument="TYPE=EVENT&LAN=1&SSID=1&FLAG=1&DOMESTIC_IPv4=spcn&DOMESTIC_IPv6=ddnspod&LANDING_IPv4=ipapi&LANDING_IPv6=ipsb&TIMEOUT=5&ASN=1&ORG=1&EVENT_DELAY=3&EVENT_NOTIFY=0"
+網路資訊面板 = type=generic,timeout=120,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/network-info-tw.js,argument="TYPE=PANEL&icon=globe.asia.australia&icon-color=#6699FF&LAN=1&SSID=1&FLAG=1&DOMESTIC_IPv4=spcn&DOMESTIC_IPv6=ddnspod&LANDING_IPv4=ipapi&LANDING_IPv6=ipsb&TIMEOUT=5&ASN=1&ORG=1"
+節點IP純淨度 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=purity
+節點資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=node
+網速測試 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=speed
+串流媒體解鎖檢測 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=stream
+今日天氣 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=weather
+網路介面資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=interface
+活躍請求 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=active
+網路連通性測試 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=connectivity
+規則匹配時間 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=rule
+節假日資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=holiday
+Surge Pro = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=pro
+DNS清除 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=dns
