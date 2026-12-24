@@ -610,3 +610,6 @@ animation:kiv-orbit 14s linear infinite}
 .mikus-theme .server-card,.mikus-theme .stat-card{position:relative;border:1px solid rgba(167,139,250,.22)!important;box-shadow:0 10px 34px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.05)}
 .mikus-theme .server-card:before{content:"";position:absolute;top:-1px;left:-1px;width:18px;height:18px;border-top:1px solid rgba(103,232,249,.75);border-left:1px solid rgba(103,232,249,.75);pointer-events:none;z-index:2}
 .mikus-theme .server-card:after{content:"";position:absolute;bottom:-1px;right:-1px;width:18px;height:18px;border-bottom:1px solid rgba(232,121,198,.65);border-right:1px solid rgba(232,121,198,.65);pointer-events:none;z-index:2}
+/* v42 circular video avatar center */
+#koala-intro-v37 .kiv-frame{width:min(62vw,300px);height:min(62vw,300px);max-height:none;aspect-ratio:1/1;border-radius:50%;overflow:hidden;border:2px solid rgba(167,139,250,.65);box-shadow:0 0 0 6px rgba(139,92,246,.14),0 0 70px rgba(139,92,246,.55),0 0 120px rgba(34,211,238,.25)}
+#koala-intro-v37 .kiv-main{object-fit:cover}

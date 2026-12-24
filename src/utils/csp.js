@@ -3,6 +3,7 @@ const INSIGHTS_DOMAIN = 'https://static.cloudflareinsights.com';
 const FONTS_API_DOMAIN = 'https://fonts.googleapis.com';
 const FONTS_STATIC_DOMAIN = 'https://fonts.gstatic.com';
 const RAW_GITHUB_DOMAIN = 'https://raw.githubusercontent.com';
+const KOALA_ASSET_DOMAINS = ['https://cf-route-updater.john-box01.workers.dev','https://font.emtech.cc','https://cdn.jsdelivr.net'];
 const DEFAULT_CONNECT_DOMAINS = [
   'https://api.github.com',
   'https://api.iconify.design',
@@ -66,15 +67,15 @@ export function buildApiDomainsWithWs(rawApiDomains) {
 }
 
 export function buildCspHeader({ staticDomains = [], apiDomains = [] } = {}) {
-  const imgSources = ["'self'", TURNSTILE_DOMAIN, RAW_GITHUB_DOMAIN, ...staticDomains, 'data:'];
+  const imgSources = ["'self'", TURNSTILE_DOMAIN, RAW_GITHUB_DOMAIN, ...KOALA_ASSET_DOMAINS, ...staticDomains, 'data:'];
   return [
     buildDirective('default-src', ["'self'"]),
-    buildDirective('script-src', ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, INSIGHTS_DOMAIN, ...staticDomains]),
-    buildDirective('style-src', ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, FONTS_API_DOMAIN, ...staticDomains]),
+    buildDirective('script-src', ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, INSIGHTS_DOMAIN, ...KOALA_ASSET_DOMAINS, ...staticDomains]),
+    buildDirective('style-src', ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, FONTS_API_DOMAIN, ...KOALA_ASSET_DOMAINS, ...staticDomains]),
     buildDirective('img-src', imgSources),
     buildDirective('media-src', imgSources),
-    buildDirective('font-src', ["'self'", TURNSTILE_DOMAIN, FONTS_STATIC_DOMAIN, ...staticDomains]),
-    buildDirective('connect-src', ["'self'", TURNSTILE_DOMAIN, INSIGHTS_DOMAIN, RAW_GITHUB_DOMAIN, ...DEFAULT_CONNECT_DOMAINS, ...apiDomains]),
+    buildDirective('font-src', ["'self'", TURNSTILE_DOMAIN, FONTS_STATIC_DOMAIN, ...KOALA_ASSET_DOMAINS, ...staticDomains]),
+    buildDirective('connect-src', ["'self'", TURNSTILE_DOMAIN, INSIGHTS_DOMAIN, RAW_GITHUB_DOMAIN, ...DEFAULT_CONNECT_DOMAINS, ...KOALA_ASSET_DOMAINS, ...apiDomains]),
     buildDirective('frame-src', [TURNSTILE_DOMAIN]),
     buildDirective('frame-ancestors', ["'none'"]),
     buildDirective('form-action', ["'self'"]),
