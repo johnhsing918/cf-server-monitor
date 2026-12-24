@@ -21,10 +21,10 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
    const [yt,nf,di]=await Promise.all([get('https://www.youtube.com/premium'),get('https://www.netflix.com/title/80018499'),get('https://www.disneyplus.com/')]);
    const ok=r=>r.status>=200&&r.status<400?'已解鎖':'未解鎖';
    return done('串流媒體解鎖檢測',`YouTube：${ok(yt)} ➟ ${cc}\nNetflix：${ok(nf)} ➟ ${cc}\nDisney+：${ok(di)} ➟ ${cc}`,'play.tv.fill','#FF2D55');}
-  if(P==='weather'){const r=await get('https://api.open-meteo.com/v1/forecast?latitude=25.03&longitude=121.56&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=Asia%2FTaipei');
+  if(P==='weather'){const r=await get('https://api.open-meteo.com/v1/forecast?latitude=24.99&longitude=121.30&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=Asia%2FTaipei');
    const d=JSON.parse(r.data),c=d.current,dy=d.daily;const wm={0:'晴',1:'大致晴朗',2:'多雲',3:'陰',45:'霧',51:'毛毛雨',61:'小雨',63:'中雨',65:'大雨',80:'陣雨',95:'雷雨'};
    const dirs=['北風','東北風','東風','東南風','南風','西南風','西風','西北風'];const dir=dirs[Math.round(c.wind_direction_10m/45)%8];
-   return done('今日天氣',`📍 城市：臺北\n🕰 更新時間：${c.time.slice(11,16)}\n🌦 天氣：${wm[c.weather_code]||'未知'}\n🌡 溫度：低溫 ${Math.round(dy.temperature_2m_min[0])}°C 高溫 ${Math.round(dy.temperature_2m_max[0])}°C\n💧 濕度：${c.relative_humidity_2m}%\n🪁 風向：${dir}\n🌪 風力：${c.wind_speed_10m} km/h\n🌅 日出時間：${dy.sunrise[0].slice(11,16)}\n🌇 日落時間：${dy.sunset[0].slice(11,16)}\n🏷 小提示：不要被陰雲遮擋住好心情`,'sun.max.fill','#FFC400');}
+   return done('今日天氣',`📍 城市：桃園\n🕰 更新時間：${c.time.slice(11,16)}\n🌦 天氣：${wm[c.weather_code]||'未知'}\n🌡 溫度：低溫 ${Math.round(dy.temperature_2m_min[0])}°C 高溫 ${Math.round(dy.temperature_2m_max[0])}°C\n💧 濕度：${c.relative_humidity_2m}%\n🪁 風向：${dir}\n🌪 風力：${c.wind_speed_10m} km/h\n🌅 日出時間：${dy.sunrise[0].slice(11,16)}\n🌇 日落時間：${dy.sunset[0].slice(11,16)}\n🏷 小提示：不要被陰雲遮擋住好心情`,'sun.max.fill','#FFC400');}
   if(P==='interface'){const t=await api('GET','/v1/traffic');const it=t.interface||{};const names={lo0:'迴環網路',en0:'Wi-Fi／乙太網路',pdp_ip0:'行動網路'};
    const lines=Object.keys(it).map(k=>{const x=it[k];return `${names[k]||k}：\n流量：↑ ${fmt(x.out)} ↓ ${fmt(x.in)}\n速度：↑ ${fmt(x.outCurrentSpeed)}/s ↓ ${fmt(x.inCurrentSpeed)}/s\n最大速度：↑ ${fmt(x.outMaxSpeed)}/s ↓ ${fmt(x.inMaxSpeed)}/s`});
    return done('網路介面資訊',lines.join('\n\n')||'無資料','wifi.router','#6699FF');}
