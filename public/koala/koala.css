@@ -700,3 +700,17 @@ html,body{background:#0b0714!important}
 .server-card,.stat-card,#koala-visitor,#koala-globe,#koala-overview,#koala-arena,#koala-story{contain:layout paint;content-visibility:auto;contain-intrinsic-size:auto 320px}
 #koala-globe canvas{transform:translateZ(0)}
 .mikus-background-petal,.ksnow,#koala-sparkles{display:none!important}
+
+/* v52 pink-glow mysterious typography (user-loved screenshot style), static shadow = smooth */
+html body .panel-title,html body .site-title,html body .terminal-title,
+#koala-visitor .kv-title,#koala-globe .kg-title,#koala-overview .ko-title,
+#koala-arena .ka-title,#koala-story .ks-title,#koala-funbar .kf-title,
+html body .section-title,html body .chart-title,html body .modal-title,
+html body .server-card .host-name,html body .server-card .server-name,
+#koala-intro-v37 .kiv-title{
+color:#fbcfe8!important;-webkit-text-fill-color:#fbcfe8!important;background:none!important;
+font-weight:700!important;letter-spacing:.08em;
+text-shadow:0 0 6px rgba(249,168,212,.85),0 0 18px rgba(244,114,182,.55),0 0 42px rgba(219,39,119,.35)!important}
+#koala-globe .kg-title{color:#fbcfe8!important}
+html body .section-subtitle,html body .chart-subtitle,.kv-sub,.kg-sub{
+color:rgba(251,207,232,.72)!important;text-shadow:0 0 12px rgba(244,114,182,.35)}
