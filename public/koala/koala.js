@@ -114,9 +114,17 @@
     return{os:os,dev:dev,br:br};
   }
   var info=null;
-  function chip(label,value){
+  var ICONS={
+    ip:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/>',
+    pin:'<path d="M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/>',
+    device:'<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
+    compass:'<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
+    signal:'<path d="M4 18v-3M8.5 18v-6M13 18V8M17.5 18V4"/>',
+    clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>'
+  };
+  function chip(label,value,icon){
     if(!value)return'';
-    return '<span class="kv-chip"><b>'+label+'</b><span></span></span>';
+    return '<span class="kv-chip"><i class="kv-ico" aria-hidden="true"><svg viewBox="0 0 24 24">'+ICONS[icon]+'</svg></i><b>'+label+'</b><span class="kv-val"></span></span>';
   }
   function build(){
     var el=document.getElementById('koala-visitor');
@@ -136,18 +144,19 @@
       place=parts.join(' · ');
     }
     var rows=[
-      ['🌐 IP',info&&info.ip],
-      ['📍 來自',place],
-      ['💻 系統',(sys.dev?sys.dev+' · ':'')+sys.os],
-      ['🧭 瀏覽器',sys.br],
-      ['📡 網絡',info&&info.org],
-      ['🕐 時區',(info&&info.timezone)||Intl.DateTimeFormat().resolvedOptions().timeZone]
+      ['IP',info&&info.ip,'ip'],
+      ['來自',place,'pin'],
+      ['系統',(sys.dev?sys.dev+' · ':'')+sys.os,'device'],
+      ['瀏覽器',sys.br,'compass'],
+      ['網絡',info&&info.org,'signal'],
+      ['時區',(info&&info.timezone)||Intl.DateTimeFormat().resolvedOptions().timeZone,'clock']
     ].filter(function(r){return r[1];});
-    el.innerHTML='<div class="kv-title">🐨 '+greeting()+'，歡迎來到小考拉的 VPS 探針</div>'+
+    el.innerHTML='<div class="kv-head"><div class="kv-eyebrow">KOALA DOMAIN · VISITOR</div>'+
+      '<div class="kv-title">'+greeting()+'，歡迎來到小考拉的 VPS 探針</div>'+
       '<div class="kv-sub">今天是 '+(now.getMonth()+1)+' 月 '+now.getDate()+' 日 · 星期'+week+
-      '，很高興見到你 ✨</div><div class="kv-chips">'+
-      rows.map(function(r){return chip(r[0],r[1]);}).join('')+'</div>';
-    var spans=el.querySelectorAll('.kv-chip span:last-child');
+      '，很高興見到你</div></div><div class="kv-chips">'+
+      rows.map(function(r){return chip(r[0],r[1],r[2]);}).join('')+'</div>';
+    var spans=el.querySelectorAll('.kv-chip .kv-val');
     rows.forEach(function(r,i){if(spans[i])spans[i].textContent=r[1];});
     return el;
   }
@@ -227,12 +236,12 @@
     var el=chips.querySelector('.kv-clock');
     if(!el){
       el=document.createElement('span');el.className='kv-chip kv-clock';
-      el.innerHTML='<b>⏰ 現在</b><span></span>';
+      el.innerHTML='<i class="kv-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></i><b>現在</b><span class="kv-val"></span>';
       chips.appendChild(el);
     }
     var n=new Date(),p=function(x){return String(x).padStart(2,'0');};
     var txt=p(n.getHours())+':'+p(n.getMinutes())+':'+p(n.getSeconds());
-    var span=el.querySelector('span:last-child');
+    var span=el.querySelector('.kv-val');
     if(span&&span.textContent!==txt)span.textContent=txt;
   }
   function run(){if(!document.body)return;sparkles();accents();clock();scrollBar();}
@@ -269,7 +278,7 @@
     if(box)return box;
     box=el('div');box.id='koala-overview';
     var head=el('div','ko-head');
-    head.appendChild(el('span','ko-title','✨ 即時總覽 · 誰最快'));
+    head.appendChild(el('span','ko-title','即時總覽 · 誰最快'));
     var upd=el('span','ko-updated','載入中…');upd.id='ko-updated';
     head.appendChild(upd);
     head.appendChild(el('span','ko-spacer'));
@@ -609,7 +618,7 @@
     if(bar)return bar;
     bar=el('div');bar.id='koala-funbar';
     var row=el('div','kf-row');
-    row.appendChild(el('span','kf-title','🎨 玩一玩'));
+    row.appendChild(el('span','kf-title','玩一玩'));
     THEMES.forEach(function(t){
       var b=el('button',null,t[1]);b.setAttribute('data-theme',t[0]);
       b.addEventListener('click',function(){applyTheme(t[0]);});
@@ -649,7 +658,7 @@
     var box=document.getElementById('koala-story');
     if(box)return box;
     box=el('div');box.id='koala-story';
-    box.appendChild(el('div','ks-title','📖 今日數據故事'));
+    box.appendChild(el('div','ks-title','今日數據故事'));
     var t=el('div','ks-text','正在讀三台機器的故事…');t.id='ks-text';
     box.appendChild(t);
     return box;
@@ -1061,8 +1070,9 @@
     var el=document.getElementById('koala-globe');
     if(el)return el;
     el=document.createElement('div');el.id='koala-globe';
-    el.innerHTML='<div class="kg-title">🌍 三維地球 · 線路一覽</div>'+
-      '<div class="kg-sub">弧線從湖南出發流向三台 VPS · 圖例是即時湖南電信延遲 · 可以拖動旋轉地球 👆</div>'+
+    el.innerHTML='<div class="kg-head"><div class="kg-eyebrow">GLOBAL ROUTES</div>'+
+      '<div class="kg-title">三維地球 · 線路一覽</div>'+
+      '<div class="kg-sub">弧線從湖南出發流向三台 VPS · 圖例是即時湖南電信延遲 · 可以拖動旋轉地球</div></div>'+
       '<canvas aria-label="三維地球地圖"></canvas><div class="kg-legend"></div>';
     var legend=el.querySelector('.kg-legend');
     NODES.forEach(function(n){
@@ -1372,9 +1382,9 @@
 // koala-bw-v22: bandwidth chips (port specs, measured in tips)
 (function(){
   var BW={
-    '台灣':{t:'🚀 帶寬 1Gbps',tip:'端口規格 1Gbps；實測 ↓1.38G ↑490M（Cloudflare 節點多流 2026-12-25）'},
-    '韓國春川':{t:'🚀 帶寬 50M',tip:'端口規格 50M；實測 ↓48M ↑47M（Cloudflare 節點多流 2026-12-25）'},
-    '美國':{t:'🚀 帶寬 10Gbps',tip:'端口規格 10Gbps；實測 ↓1.8G ↑2.3G（Ookla 2026-12-24：下行 1843 Mbps、上行 2333 Mbps）'}
+    '台灣':{t:'帶寬 1Gbps',tip:'端口規格 1Gbps；實測 ↓1.38G ↑490M（Cloudflare 節點多流 2026-12-25）'},
+    '韓國春川':{t:'帶寬 50M',tip:'端口規格 50M；實測 ↓48M ↑47M（Cloudflare 節點多流 2026-12-25）'},
+    '美國':{t:'帶寬 10Gbps',tip:'端口規格 10Gbps；實測 ↓1.8G ↑2.3G（Ookla 2026-12-24：下行 1843 Mbps、上行 2333 Mbps）'}
   };
   function chip(name){
     var b=BW[name];if(!b)return null;
@@ -1410,7 +1420,7 @@
 (function(){
   // [zh, en, ja] longest-first applied
   var D=[
-  ['⏰ 現在','⏰ Now','⏰ 現在'],
+  ['現在','Now','現在'],
   ['今天是 ','Today is ','今日は '],
   ['線路 \\\\ 機器','Route \\ Server','回線 \\ サーバー'],
   ['線路','Route','回線'],
@@ -1423,18 +1433,18 @@
   ['🐨 小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測','🐨 Koala VPS Monitor · Hunan carrier latency updates every 20s · route labels measured by each VPS every 6h','🐨 小考拉 VPS 監視 · 湖南3キャリア遅延は20秒ごとに更新 · 回線ラベルは各VPSが6時間ごとに実測'],
   ['🎄 平安夜快樂！雪花飄飄，三台機器陪你過節 🐨','🎄 Merry Christmas Eve! Snow is falling, three servers keep you company 🐨','🎄 クリスマスイブおめでとう！雪が舞い、3台のサーバーが一緒にお祝い 🐨'],
   ['延遲越低越快 · 每行標出最快一台 · 每 20 秒更新','Lower latency is faster · fastest marked per row · updates every 20s','遅延が低いほど速い · 各行の最速を表示 · 20秒ごとに更新'],
-  ['弧線從湖南出發流向三台 VPS · 圖例是即時湖南電信延遲 · 可以拖動旋轉地球 👆','Arcs flow from Hunan to the three VPS · legend shows live Hunan Telecom latency · drag to spin 👆','弧は湖南から3台のVPSへ · 凡例は湖南電信のリアルタイム遅延 · ドラッグで回転 👆'],
+  ['弧線從湖南出發流向三台 VPS · 圖例是即時湖南電信延遲 · 可以拖動旋轉地球','Arcs flow from Hunan to the three VPS · legend shows live Hunan Telecom latency · drag to spin','弧は湖南から3台のVPSへ · 凡例は湖南電信のリアルタイム遅延 · ドラッグで回転'],
   ['🎆 跨年夜！倒數迎接新的一年','🎆 New Year Eve! Counting down to a new year','🎆 大晦日！新年へのカウントダウン'],
   ['🎉 新年快樂！新的一年線路繼續快','🎉 Happy New Year! May routes stay fast','🎉 あけましておめでとう！今年も回線が速くありますように'],
   ['🎅 聖誕快樂！Merry Christmas 🎁','🎅 Merry Christmas! 🎁','🎅 メリークリスマス！🎁'],
   ['線路擂台 · 湖南用哪台最快','Route Arena · Fastest to Hunan','回線アリーナ · 湖南へ最速はどれ'],
-  ['✨ 即時總覽 · 誰最快','✨ Live Overview · Who is fastest','✨ リアルタイム概要 · 最速はどれ'],
-  ['🌍 三維地球 · 線路一覽','🌍 3D Globe · Routes','🌍 3D地球 · 回線一覧'],
+  ['即時總覽 · 誰最快','Live Overview · Who is fastest','リアルタイム概要 · 最速はどれ'],
+  ['三維地球 · 線路一覽','3D Globe · Routes','3D地球 · 回線一覧'],
   ['Powered by 小考拉領域🐨','Powered by Koala Domain 🐨','Powered by 小考拉領域🐨'],
   ['小考拉🐨 VPS 探針','Koala 🐨 VPS Monitor','小考拉🐨 VPS 監視'],
   ['小考拉 VPS 探針載入中…','Loading Koala VPS Monitor…','小考拉 VPS 監視 読み込み中…'],
   ['，歡迎來到小考拉的 VPS 探針',', welcome to Koala VPS Monitor','、小考拉 VPS 監視へようこそ'],
-  ['，很高興見到你 ✨',', nice to meet you ✨','、お会いできて嬉しいです ✨'],
+  ['，很高興見到你',', nice to meet you','、お会いできて嬉しいです'],
   ['🐨 嗨！我是小考拉，點我幹嘛呀','🐨 Hi! I am Koala, why poke me','🐨 やあ！小考拉だよ、なんでつつくの'],
   ['💖 謝謝你來看我的探針','💖 Thanks for visiting my monitor','💖 監視を見に来てくれてありがとう'],
   ['🏆 台灣那台到湖南最快哦','🏆 Taiwan is fastest to Hunan','🏆 台湾が湖南へ最速だよ'],
@@ -1528,7 +1538,7 @@
   ['離線','Offline','オフライン'],
   ['🎵 BGM 播放中','🎵 BGM playing','🎵 BGM再生中'],
   ['🔇 BGM 已關','🔇 BGM off','🔇 BGMオフ'],
-  ['🎨 玩一玩','🎨 Play','🎨 遊ぶ'],
+  ['玩一玩','Play','遊ぶ'],
   ['✨ 特效','✨ Effects','✨ エフェクト'],
   ['🔤 圓體','🔤 Round font','🔤 丸文字'],
   ['🌸 櫻花','🌸 Sakura','🌸 桜'],
@@ -1536,7 +1546,7 @@
   ['🌊 海洋','🌊 Ocean','🌊 オーシャン'],
   ['🍃 薄荷','🍃 Mint','🍃 ミント'],
   ['🌅 金橙','🌅 Golden','🌅 ゴールデン'],
-  ['📖 今日數據故事','📖 Today data story','📖 今日のデータストーリー'],
+  ['今日數據故事','Today data story','今日のデータストーリー'],
   ['回到頂部','Back to top','トップへ戻る'],
   ['點我','Tap me','タップして'],
   ['載入中…','Loading…','読み込み中…'],

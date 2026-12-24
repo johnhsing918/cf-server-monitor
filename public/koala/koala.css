@@ -637,3 +637,38 @@ html,body{background-color:#120d1a!important}
 #koala-intro-v37 .kiv-frame{background:#1a1030 url('/koala/intro-poster.jpg') center/cover no-repeat}
 #koala-intro-v37 .kiv-main{background:transparent}
 #koala-globe canvas{background:radial-gradient(circle at 50% 45%,rgba(20,110,170,.65),rgba(4,20,40,.35) 62%,transparent 78%)}
+
+/* v47 premium typography/icons: glass capsules, thin SVG, no plain emoji text */
+#koala-visitor,#koala-globe{
+  background:linear-gradient(160deg,rgba(43,32,64,.96),rgba(24,17,40,.97) 58%,rgba(18,24,48,.96))!important;
+  background-color:#211834!important;color:#f6ecf6!important;
+  border:1px solid rgba(233,184,212,.22)!important;border-radius:24px!important;
+  box-shadow:0 22px 54px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.07)!important;
+  padding:22px 22px 18px!important;position:relative;overflow:hidden;
+  font-family:"jfOpenHuninn","FakePearl","Yuanti TC","PingFang TC","Microsoft JhengHei","Noto Sans TC",system-ui,sans-serif!important}
+#koala-globe{border-color:rgba(103,232,249,.30)!important}
+.kv-eyebrow,.kg-eyebrow{font-size:10px;font-weight:700;letter-spacing:.42em;color:rgba(233,184,212,.72);margin-bottom:8px}
+.kg-eyebrow{color:rgba(165,243,252,.75)}
+#koala-visitor .kv-title{font-size:clamp(19px,4.6vw,24px)!important;font-weight:750!important;letter-spacing:.05em!important;line-height:1.35;color:#fff!important;-webkit-text-fill-color:#fff!important;background:none!important}
+#koala-visitor .kv-sub{font-size:13px!important;letter-spacing:.08em!important;color:rgba(238,220,240,.66)!important;margin:6px 0 16px!important}
+#koala-visitor .kv-chips{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:9px!important}
+#koala-visitor .kv-chip{display:flex!important;align-items:center;gap:9px;padding:10px 14px!important;border-radius:999px!important;
+  background:linear-gradient(150deg,rgba(255,255,255,.07),rgba(255,255,255,.025))!important;
+  border:1px solid rgba(255,255,255,.11)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.06)!important;
+  font-size:13px!important;line-height:1.45;color:rgba(246,236,246,.92)!important;min-width:0}
+.kv-ico{display:inline-flex;flex:none;width:26px;height:26px;align-items:center;justify-content:center;border-radius:50%;
+  border:1px solid rgba(233,184,212,.35);background:rgba(233,184,212,.08);color:#e9b8d4}
+.kv-ico svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#koala-visitor .kv-chip b{flex:none;font-size:11px!important;font-weight:700;letter-spacing:.18em;color:rgba(233,184,212,.85)!important}
+#koala-visitor .kv-chip .kv-val{font-variant-numeric:tabular-nums;letter-spacing:.02em;overflow-wrap:anywhere}
+#koala-visitor .kv-clock{border-color:rgba(110,231,183,.35)!important}
+#koala-visitor .kv-clock .kv-ico{border-color:rgba(110,231,183,.4);background:rgba(110,231,183,.08);color:#6ee7b7}
+#koala-visitor .kv-clock b{color:rgba(167,232,200,.9)!important}
+#koala-globe .kg-title{font-size:clamp(18px,4.4vw,22px)!important;font-weight:750!important;letter-spacing:.14em!important;color:#e0faff!important}
+#koala-globe .kg-sub{font-size:12.5px!important;letter-spacing:.06em!important;line-height:1.7;color:rgba(207,240,248,.62)!important;margin:6px 0 10px!important}
+#koala-globe .kg-legend{gap:9px!important}
+#koala-globe .kg-chip{padding:8px 14px!important;border-radius:999px!important;letter-spacing:.05em;
+  background:linear-gradient(150deg,rgba(255,255,255,.07),rgba(255,255,255,.02))!important;
+  border:1px solid rgba(165,243,252,.22)!important;color:rgba(224,250,255,.92)!important}
+@media(max-width:640px){#koala-visitor,#koala-globe{margin:10px!important;padding:18px 16px 14px!important;border-radius:20px!important}
+#koala-visitor .kv-chips{grid-template-columns:1fr}}
