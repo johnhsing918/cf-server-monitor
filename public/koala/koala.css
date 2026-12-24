@@ -613,3 +613,7 @@ animation:kiv-orbit 14s linear infinite}
 /* v42 circular video avatar center */
 #koala-intro-v37 .kiv-frame{width:min(62vw,300px);height:min(62vw,300px);max-height:none;aspect-ratio:1/1;border-radius:50%;overflow:hidden;border:2px solid rgba(167,139,250,.65);box-shadow:0 0 0 6px rgba(139,92,246,.14),0 0 70px rgba(139,92,246,.55),0 0 120px rgba(34,211,238,.25)}
 #koala-intro-v37 .kiv-main{object-fit:cover}
+
+/* Sci-fi HUD globe, inspired by Komari 3D Earth reference (original code) */
+#koala-globe{border:1px solid rgba(0,255,255,.35)!important;box-shadow:0 0 24px rgba(0,180,255,.18),inset 0 0 40px rgba(0,60,120,.25);background:linear-gradient(135deg,rgba(0,5,15,.92),rgba(0,10,25,.92))!important}
+#koala-globe .kg-title,#koala-globe h3{color:#a5f3fc!important;letter-spacing:.25em;text-shadow:0 0 12px rgba(0,255,255,.55)}
