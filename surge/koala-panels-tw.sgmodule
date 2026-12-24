@@ -1,5 +1,5 @@
 #!name=小考拉面板（臺灣繁體）
-#!desc=小考拉臺灣繁體面板集：網路資訊、節點、純淨度、網速、串流、天氣等。台灣一律 🇹🇼 青天白日滿地紅。
+#!desc=小考拉臺灣繁體面板集：網路資訊、節點、純淨度、網速、天氣等（串流解鎖已拆為獨立模組）。台灣一律 🇹🇼 青天白日滿地紅。
 #!category=小考拉
 #!author=Muse for 小考拉
 
@@ -11,7 +11,6 @@ hostname = %APPEND% net-lsp-x.com
 節點IP純淨度 = script-name=節點IP純淨度,update-interval=300,icon=checkmark.seal.fill,icon-color=#0A84FF
 節點資訊 = script-name=節點資訊,update-interval=60,icon=globe.asia.australia,icon-color=#6699FF
 網速測試 = script-name=網速測試,update-interval=-1,icon=tortoise,icon-color=#30D158
-串流媒體解鎖檢測 = script-name=串流媒體解鎖檢測,update-interval=600,icon=play.tv.fill,icon-color=#FF2D55
 今日天氣 = script-name=今日天氣,update-interval=1800,icon=sun.max.fill,icon-color=#FFC400
 網路介面資訊 = script-name=網路介面資訊,update-interval=1,icon=wifi.router,icon-color=#6699FF
 活躍請求 = script-name=活躍請求,update-interval=1,icon=xmark.circle.fill,icon-color=#C5424A
@@ -28,7 +27,6 @@ DNS清除 = script-name=DNS清除,update-interval=600,icon=cube,icon-color=#AFE5
 節點IP純淨度 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=purity,script-update-interval=0
 節點資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=node,script-update-interval=0
 網速測試 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=speed,script-update-interval=0
-串流媒體解鎖檢測 = type=generic,timeout=60,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=stream,script-update-interval=0
 今日天氣 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=weather,script-update-interval=0
 網路介面資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=interface,script-update-interval=0
 活躍請求 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=active,script-update-interval=0

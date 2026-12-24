@@ -1,19 +1,36 @@
 // 小考拉臺灣繁體面板集 — 自研實現，臺灣一律 🇹🇼 青天白日滿地紅
-const arg={};try{($argument||'').split('&').forEach(s=>{const i=s.indexOf('=');if(i>0)arg[decodeURIComponent(s.slice(0,i))]=decodeURIComponent(s.slice(i+1))})}catch(e){}
+const dec=s=>{try{return decodeURIComponent(s)}catch(e){return s}};
+const arg={};try{($argument||'').split('&').forEach(s=>{const i=s.indexOf('=');if(i>0)arg[dec(s.slice(0,i))]=dec(s.slice(i+1))})}catch(e){}
 const P=arg.panel||'node';
 const done=(title,content,icon,color)=>$done({title,content,icon:icon||arg.icon||'globe.asia.australia','icon-color':color||arg.color||'#6699FF'});
-const get=(url)=>new Promise(r=>{const t=Date.now();$httpClient.get({url,timeout:10,headers:{'User-Agent':'Mozilla/5.0'}},(e,res,data)=>r({e,status:res&&res.status,data:data||'',ms:Date.now()-t}))});
+const get=(url,policy)=>new Promise(r=>{const t=Date.now();const o={url,timeout:10,headers:{'User-Agent':'Mozilla/5.0'}};if(policy)o.policy=policy;$httpClient.get(o,(e,res,data)=>r({e,status:res&&res.status,data:data||'',ms:Date.now()-t}))});
 const api=(m,p,b)=>new Promise(r=>{try{$httpAPI(m,p,b||null,x=>r(x||{}))}catch(e){r({})}});
 const flag=c=>{if(!c||c.length!==2)return'🏳️';if(c==='TW')return'🇹🇼';return String.fromCodePoint(...[...c.toUpperCase()].map(x=>0x1F1E6+x.charCodeAt(0)-65))};
 const cityMap={Taipei:'臺北',Taoyuan:'桃園',Taichung:'臺中',Tainan:'臺南',Kaohsiung:'高雄',Hsinchu:'新竹',Keelung:'基隆',Chiayi:'嘉義','New Taipei':'新北市',Changhua:'彰化',Nantou:'南投',Yunlin:'雲林',Pingtung:'屏東',Yilan:'宜蘭',Hualien:'花蓮',Taitung:'臺東',Penghu:'澎湖',Kinmen:'金門',Matsu:'馬祖'};
 const twName=(c,country)=>country==='TW'?'台灣':(c||'未知');
-async function ipInfo(){const r=await get('http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,asname,reverse,mobile,proxy,hosting,query');try{return JSON.parse(r.data)}catch(e){return{}}}
+async function ipInfo(policy){const r=await get('http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,asname,reverse,mobile,proxy,hosting,query',policy);try{return JSON.parse(r.data)}catch(e){return{}}}
 function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++}return n.toFixed(2)+' '+u[i]}
 (async()=>{
  try{
   if(P==='node'||P==='purity'){const d=await ipInfo();const loc=`${flag(d.countryCode)} ${twName(d.country,d.countryCode)}${d.city?' '+(cityMap[d.city]||d.city):''}`;
-   if(P==='node')return done('節點資訊',`IP 位址：${d.query||'未知'}\n電信業者：${d.isp||d.org||'未知'}\n所在地：${loc}`,'globe.asia.australia','#6699FF');
    let w={};try{const r=await get('https://ipwho.is/'+(d.query||''));w=JSON.parse(r.data)}catch(e){}
+   if(P==='node'){const conn=w.connection||{},tz=w.timezone||{};
+    const typeMap={hosting:'機房／託管',business:'企業',education:'教育',government:'政府',mobile:'行動網路',residential:'住宅寬頻',isp:'電信業者'};
+    const lines=[`IPv4：${d.query||w.ip||'未知'}`,`所在地：${loc}${d.regionName&&d.regionName!==d.city?' '+d.regionName:''}${d.zip?' '+d.zip:''}`];
+    lines.push(`電信業者：${d.isp||conn.isp||'未知'}`);
+    const org=d.org||conn.org;if(org&&org!==d.isp)lines.push(`組織：${org}`);
+    lines.push(`ASN：${d.as||(conn.asn?'AS'+conn.asn:'未知')}`);
+    if(d.asname)lines.push(`ASN 名稱：${d.asname}`);
+    if(conn.type)lines.push(`連線類型：${typeMap[conn.type]||conn.type}`);
+    if(d.timezone||tz.id)lines.push(`時區：${d.timezone||tz.id}${tz.utc?' (UTC'+tz.utc+')':''}`);
+    if(d.lat!=null&&d.lon!=null)lines.push(`座標：${(+d.lat).toFixed(3)}, ${(+d.lon).toFixed(3)}`);
+    if(conn.domain)lines.push(`業者網域：${conn.domain}`);
+    if(conn.rir)lines.push(`註冊機構：${String(conn.rir).toUpperCase()}`);
+    if(d.reverse)lines.push(`反向 DNS：${d.reverse}`);
+    lines.push(`代理／VPN：${d.proxy?'⚠️ 是':'✅ 否'}`,`機房 IP：${d.hosting?'⚠️ 是':'✅ 否'}`,`行動網路：${d.mobile?'是':'否'}`);
+    const native=!d.hosting&&!d.proxy&&conn.type!=='hosting';
+    lines.push(`原生 IP：${native?'✅ 是（原生）':'⚠️ 非原生'}`);
+    return done('節點資訊',lines.join('\n'),'globe.asia.australia','#6699FF');}
    const conn=w.connection||{},tz=w.timezone||{};
    const typeMap={hosting:'機房／託管',business:'企業',education:'教育',government:'政府',mobile:'行動網路',residential:'住宅寬頻',isp:'電信業者'};
    const factors=[];let risk=0;
@@ -42,7 +59,7 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
    return done('節點 IP 純淨度',lines.join('\n'),'checkmark.seal.fill','#0A84FF');}
   if(P==='speed'){const a=await get('https://speed.cloudflare.com/__down?bytes=1000');const t=Date.now();const r=await get('https://speed.cloudflare.com/__down?bytes=3000000');const sec=(Date.now()-t)/1000;const mbps=r.data.length*8/sec/1e6;
    return done('網速測試',`下行速率：${mbps.toFixed(0)} Mbps\n網路延遲：${a.ms} ms\n測試耗時：${sec.toFixed(1)}s`,'tortoise','#30D158');}
-  if(P==='stream'){const d=await ipInfo();const cc=d.countryCode||'??';
+  if(P==='stream'){const policy=(arg.policy||arg.Proxy||'').trim();const d=await ipInfo(policy||undefined);const cc=d.countryCode||'??';
    // 依 RegionRestrictionCheck 清單擴充；狀態碼+關鍵字啟發式判斷，⚠️=無法確定
    const svc=[
     ['🌍 國際',[
@@ -65,9 +82,9 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
     if(r.status===403||r.status===451)return'❌ 未解鎖';
     if(r.status>=200&&r.status<400){if(kw&&r.data&&r.data.indexOf(kw)<0)return'⚠️ 待確認';return'✅ 已解鎖'}
     return'⚠️ '+r.status};
-   const out=[`出口地區：${flag(cc)} ${cc==='TW'?'台灣':cc}`];
+   const out=[`檢測節點：${policy||'跟隨規則'}`,`出口地區：${flag(cc)} ${cc==='TW'?'台灣':cc}${d.query?'（'+d.query+'）':''}`];
    for(const [grp,list] of svc){out.push('— '+grp+' —');
-    const rs=await Promise.all(list.map(async s=>`${s[0]}：${judge(await get(s[1]),s[2])}`));
+    const rs=await Promise.all(list.map(async s=>`${s[0]}：${judge(await get(s[1],policy||undefined),s[2])}`));
     out.push(...rs);}
    return done('串流媒體解鎖檢測',out.join('\n'),'play.tv.fill','#FF2D55');}
   if(P==='weather'){const r=await get('https://api.open-meteo.com/v1/forecast?latitude=24.99&longitude=121.30&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=Asia%2FTaipei');

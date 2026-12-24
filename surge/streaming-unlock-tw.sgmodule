@@ -1,0 +1,12 @@
+#!name=串流媒體解鎖檢測（臺灣繁體）
+#!desc=國際＋台灣串流解鎖檢測，含巴哈姆特動畫瘋。請先在參數 Proxy 選擇要檢測的單一節點或策略組，再刷新面板。台灣一律 🇹🇼 青天白日滿地紅。
+#!category=小考拉
+#!author=Muse for 小考拉
+#!arguments=Proxy:DIRECT
+#!arguments-desc=Proxy：選擇要檢測的單一節點或策略組（預設 DIRECT 直連）。改完參數後刷新面板即以該節點出口檢測，不影響其他流量路由。
+
+[Panel]
+串流媒體解鎖檢測 = script-name=串流媒體解鎖檢測,update-interval=-1,icon=play.tv.fill,icon-color=#FF2D55
+
+[Script]
+串流媒體解鎖檢測 = type=generic,timeout=60,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument="panel=stream&policy={{{Proxy}}}",script-update-interval=0
