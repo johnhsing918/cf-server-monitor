@@ -13,19 +13,19 @@
           <div class="mikus-loading-progress" aria-hidden="true">
             <div class="mikus-loading-progress-fill"></div>
           </div>
-          <div class="mikus-loading-status">$ {{ trans.loading }}</div>
+          <div class="mikus-loading-status">{{ trans.loading }}</div>
         </div>
       </template>
       <template v-else>
         <div class="loading-spinner"></div>
-        <div class="loading-text">$ {{ trans.loading }}</div>
+        <div class="loading-text">{{ trans.loading }}</div>
       </template>
     </div>
 
     <template v-else>
     <div class="nav-area">
       <div class="header-row">
-        <div class="site-title">$ {{ sysConfig.site_title || DEFAULT_SITE_TITLE }}</div>
+        <div class="site-title">{{ sysConfig.site_title || DEFAULT_SITE_TITLE }}</div>
         <div class="controls-group">
           <div class="view-toggle">
             <button
@@ -195,7 +195,7 @@
             <tr v-if="isLoading">
               <td class="table-empty-state" colspan="12">
                 <div class="loading-spinner-small"></div>
-                <span>$ {{ trans.loading }}</span>
+                <span>{{ trans.loading }}</span>
               </td>
             </tr>
             <tr v-else-if="filteredServers.length === 0">
@@ -287,7 +287,7 @@
     <div v-if="hasCorsError" class="modal-overlay active">
       <div class="modal-dialog">
         <div class="modal-header">
-          <div class="modal-title">$ cors --error</div>
+          <div class="modal-title">cors --error</div>
           <button class="modal-close" @click="hasCorsError = null">✕</button>
         </div>
         <div v-for="site in hasCorsError" :key="site" class="danger-box mb-4">
