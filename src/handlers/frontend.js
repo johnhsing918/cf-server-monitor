@@ -136,17 +136,10 @@ function injectAppearanceSettings(html, settings, env = {}) {
   const apiDomains = buildApiDomainsWithWs(rawApiDomains);
   const csp = buildCspHeader({ staticDomains, apiDomains });
 
-  if (settings.custom_head) {
-    modifiedHtml = insertBeforeHeadClose(modifiedHtml, settings.custom_head);
-  }
-
-  if (settings.custom_script) {
-    if (/<\/body>/i.test(modifiedHtml)) {
-      modifiedHtml = modifiedHtml.replace(/<\/body>/i, `<script>${settings.custom_script}</script>\n</body>`);
-    } else {
-      modifiedHtml += `\n<script>${settings.custom_script}</script>`;
-    }
-  }
+  // Koala fork: beautification is native (public/koala/*, wired in index.html).
+  // Ignore legacy D1 custom_head/custom_script injection to avoid double
+  // execution; the stored values remain untouched for rollback to the
+  // pre-fork worker version.
 
   if (settings.custom_bg || settings.custom_bg_mobile) {
     modifiedHtml = insertBeforeHeadClose(modifiedHtml, buildBackgroundStyle(settings.custom_bg, settings.custom_bg_mobile));
