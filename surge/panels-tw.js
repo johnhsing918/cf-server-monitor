@@ -3,7 +3,7 @@ const dec=s=>{try{return decodeURIComponent(s)}catch(e){return s}};
 const arg={};try{($argument||'').split('&').forEach(s=>{const i=s.indexOf('=');if(i>0)arg[dec(s.slice(0,i))]=dec(s.slice(i+1))})}catch(e){}
 const P=arg.panel||'node';
 const done=(title,content,icon,color)=>$done({title,content,icon:icon||arg.icon||'globe.asia.australia','icon-color':color||arg.color||'#6699FF'});
-const get=(url,policy)=>new Promise(r=>{const t=Date.now();const o={url,timeout:10,headers:{'User-Agent':'Mozilla/5.0'}};if(policy)o.policy=policy;$httpClient.get(o,(e,res,data)=>r({e,status:res&&res.status,data:data||'',ms:Date.now()-t}))});
+const get=(url,policy)=>new Promise(r=>{const t=Date.now();const o={url,timeout:10,headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1','Accept-Language':'zh-TW,zh;q=0.9'}};if(policy)o.policy=policy;$httpClient.get(o,(e,res,data)=>r({e,status:res&&res.status,data:data||'',ms:Date.now()-t}))});
 const api=(m,p,b)=>new Promise(r=>{try{$httpAPI(m,p,b||null,x=>r(x||{}))}catch(e){r({})}});
 const flag=c=>{if(!c||c.length!==2)return'🏳️';if(c==='TW')return'🇹🇼';return String.fromCodePoint(...[...c.toUpperCase()].map(x=>0x1F1E6+x.charCodeAt(0)-65))};
 const cityMap={Taipei:'臺北',Taoyuan:'桃園',Taichung:'臺中',Tainan:'臺南',Kaohsiung:'高雄',Hsinchu:'新竹',Keelung:'基隆',Chiayi:'嘉義','New Taipei':'新北市',Changhua:'彰化',Nantou:'南投',Yunlin:'雲林',Pingtung:'屏東',Yilan:'宜蘭',Hualien:'花蓮',Taitung:'臺東',Penghu:'澎湖',Kinmen:'金門',Matsu:'馬祖'};
@@ -68,7 +68,7 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
      ['Prime Video','https://www.primevideo.com/'],['TVBAnywhere+','https://www.tvbanywhere.com/'],
      ['Spotify','https://www.spotify.com/tw/'],['iQIYI 海外','https://www.iq.com/'],
      ['ChatGPT','https://chatgpt.com/'],['Google Gemini','https://gemini.google.com/'],
-     ['Claude','https://claude.ai/'],['Reddit','https://www.reddit.com/'],
+     ['Claude','https://console.anthropic.com/'],['Reddit','https://www.reddit.com/'],
      ['Steam','https://store.steampowered.com/']]],
     ['🇹🇼 台灣',[
      ['巴哈姆特動畫瘋','https://ani.gamer.com.tw/','動畫瘋'],
@@ -79,6 +79,8 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
      ['Bilibili 台灣限定','https://www.bilibili.com/bangumi/play/ss425',''],
      ['SonyLiv','https://www.sonyliv.com/']]]];
    const judge=(r,kw)=>{if(r.e||!r.status)return'⚠️ 逾時';
+    if(/not available in your (country|region)|unavailable in your|app-unavailable|地區.*不支援|所在地區.*無法/i.test(r.data||''))return'❌ 未解鎖';
+    if(/just a moment|attention required|cf-chl|人機驗證/i.test(r.data||''))return'⚠️ 人機驗證';
     if(r.status===403||r.status===451)return'❌ 未解鎖';
     if(r.status>=200&&r.status<400){if(kw&&r.data&&r.data.indexOf(kw)<0)return'⚠️ 待確認';return'✅ 已解鎖'}
     return'⚠️ '+r.status};
