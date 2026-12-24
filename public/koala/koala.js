@@ -1787,7 +1787,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     box.setAttribute('aria-label',T.tap);
     function mkVideo(cls){
       var el=document.createElement('video');el.className=cls;
-      el.src='https://cf-route-updater.john-box01.workers.dev/stats-anim.mp4';
+      el.src='/koala/splash-1080p60.mp4?v=58';
       el.muted=true;el.loop=true;el.playsInline=true;
       el.setAttribute('muted','');el.setAttribute('playsinline','');
       el.setAttribute('webkit-playsinline','');el.setAttribute('aria-hidden','true');

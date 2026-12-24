@@ -33,6 +33,21 @@ for (const [src, dst] of [['intro.mp4.b64','koala/intro.mp4'],['intro-poster.jpg
   }
 }
 
+// Splash 1080p60 stored as split base64 parts (push size limits)
+{
+  let b64 = '';
+  for (let i = 0; ; i++) {
+    const part = path.join(rootDir, 'assets-src', 'splash-1080p60.mp4.b64.part' + i);
+    if (!fs.existsSync(part)) break;
+    b64 += fs.readFileSync(part, 'utf8').replace(/\s/g, '');
+  }
+  if (b64) {
+    const out = path.join(distDir, 'koala/splash-1080p60.mp4');
+    fs.ensureDirSync(path.dirname(out));
+    fs.writeFileSync(out, Buffer.from(b64, 'base64'));
+  }
+}
+
 // 重命名为 dashboard.html，避免 ASSETS 直接拦截首页
 const indexHtmlPath = path.join(distDir, 'index.html');
 const dashboardHtmlPath = path.join(distDir, 'dashboard.html');
