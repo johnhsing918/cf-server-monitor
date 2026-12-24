@@ -1,0 +1,9 @@
+#!name=節假日資訊（臺灣繁體）
+#!desc=小考拉臺灣繁體版，臺灣國旗 🇹🇼
+#!category=小考拉面板
+
+[Panel]
+節假日資訊 = script-name=節假日資訊,update-interval=3600
+
+[Script]
+節假日資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=holiday

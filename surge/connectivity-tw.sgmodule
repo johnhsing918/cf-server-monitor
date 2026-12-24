@@ -1,0 +1,9 @@
+#!name=網路連通性測試（臺灣繁體）
+#!desc=小考拉臺灣繁體版，臺灣國旗 🇹🇼
+#!category=小考拉面板
+
+[Panel]
+網路連通性測試 = script-name=網路連通性測試,update-interval=60
+
+[Script]
+網路連通性測試 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=connectivity
