@@ -1,20 +1,24 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" style="background:#120d1a;color-scheme:dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#120d1a">
+  <style>html,body{background:#120d1a!important;color:#f5eefc;margin:0;min-height:100%}#koala-prepaint{position:fixed;inset:0;z-index:20001;background:radial-gradient(ellipse at 50% 120%,rgba(88,28,135,.55),transparent 60%),radial-gradient(ellipse at 50% -20%,rgba(14,116,144,.35),transparent 55%),#0b0714;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;font-family:system-ui,sans-serif}#koala-prepaint img{width:min(62vw,300px);height:min(62vw,300px);object-fit:cover;border-radius:50%;border:2px solid rgba(167,139,250,.65);box-shadow:0 0 0 6px rgba(139,92,246,.14),0 0 70px rgba(139,92,246,.55)}#koala-prepaint span{font-size:clamp(25px,6.2vw,44px);font-weight:700;letter-spacing:.34em;text-indent:.34em;color:#fff;text-shadow:0 0 24px rgba(196,181,253,.75)}</style>
   <title>小考拉 VPS 探針</title>
   <link rel="icon" type="image/x-icon" href="favicon.ico" />
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="apple-touch-icon" href="favicon.png">
   <link rel="manifest" href="manifest.json">
   <meta name="apiBase" content="">
-  <link rel="preload" as="image" href="https://cf-route-updater.john-box01.workers.dev/stats-poster.jpg">
+  <link rel="preload" as="image" href="/koala/intro-poster.jpg" fetchpriority="high">
+  <link rel="preload" as="video" href="/koala/intro.mp4" type="video/mp4" fetchpriority="high">
   <link rel="stylesheet" href="https://font.emtech.cc/css/jfOpenHuninn">
-  <link rel="stylesheet" href="/koala/koala.css?v=45">
-  <script src="/koala/koala-boot.js?v=45"></script>
+  <link rel="stylesheet" href="/koala/koala.css?v=46">
+  <script src="/koala/koala-boot.js?v=46"></script>
 </head>
-<body>
+<body style="background:#120d1a">
+  <div id="koala-prepaint" aria-hidden="true"><img src="/koala/intro-poster.jpg" alt=""><span>小考拉 VPS 探針</span></div>
   <div id="loading" style="position:fixed;inset:0;background:#17121f;display:flex;align-items:center;justify-content:center;z-index:9999">
     <div style="text-align:center;color:#f5eefc;font-family:system-ui,sans-serif">
       <div style="font-size:20px;letter-spacing:.35em;font-weight:600">小考拉 VPS 探針</div>
@@ -24,6 +28,6 @@
   </div>
   <div id="app"></div>
   <script type="module" src="/src/frontend/main.js"></script>
-  <script defer src="/koala/koala.js?v=45" onerror="var s=document.createElement('script');s.src='/koala/koala.js?v=45r'+Date.now();document.body.appendChild(s)"></script>
+  <script defer src="/koala/koala.js?v=46" onerror="var s=document.createElement('script');s.src='/koala/koala.js?v=46r'+Date.now();document.body.appendChild(s)"></script>
 </body>
 </html>

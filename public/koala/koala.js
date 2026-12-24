@@ -154,7 +154,12 @@
   function place(){
     var el=build();
     var _cv=el.querySelector('canvas');
-    [50,350,1000].forEach(function(ms){setTimeout(function(){try{draw(_cv,performance.now());}catch(e){}},ms);});
+    [0,50,150,350,700,1200,2500].forEach(function(ms){setTimeout(function(){try{draw(_cv,performance.now());}catch(e){}},ms);});
+    if(!el._koalaWatch){el._koalaWatch=1;
+      var force=function(){try{draw(_cv,performance.now());}catch(e){}};
+      addEventListener('pageshow',force);addEventListener('resize',force);
+      document.addEventListener('visibilitychange',force);
+      setInterval(function(){var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight)force();},1500);}
     if(el.parentNode)return;
     var anchor=document.querySelector('.main-panel')||
       document.querySelector('.terminal-header')||document.querySelector('.nav-area');
@@ -695,7 +700,7 @@
     var card=document.querySelector('.mikus-global-stats');
     if(card&&!card.querySelector('#koala-stats-anim')){
       var vd=document.createElement('video');vd.id='koala-stats-anim';
-      vd.src=API+'/stats-anim.mp4?v=18';vd.poster=API+'/stats-poster.jpg?v=18';
+      vd.src='/koala/intro.mp4';vd.poster='/koala/intro-poster.jpg';vd.preload='metadata';
       vd.autoplay=true;vd.muted=true;vd.loop=true;vd.playsInline=true;
       vd.preload='auto';vd.setAttribute('muted','');
       vd.setAttribute('playsinline','');vd.setAttribute('aria-hidden','true');
@@ -1096,7 +1101,9 @@
     var lastDraw=0;
     (function loop(t){
       requestAnimationFrame(loop);
-      if(!visible||document.hidden)return;/*v45 draw even during intro lock*/
+      if(document.hidden)return;
+      var _r=el.getBoundingClientRect();
+      if(_r.bottom<-80||_r.top>innerHeight+80)return;
       if(t&&t-lastDraw<33)return;lastDraw=t||0;
       if(!document.body.contains(el))return;/*koala-globe-guard-v44*/
       if(!dragging&&!reduced){
@@ -1123,7 +1130,12 @@
   function place(){
     var el=build();
     var _cv=el.querySelector('canvas');
-    [50,350,1000].forEach(function(ms){setTimeout(function(){try{draw(_cv,performance.now());}catch(e){}},ms);});
+    [0,50,150,350,700,1200,2500].forEach(function(ms){setTimeout(function(){try{draw(_cv,performance.now());}catch(e){}},ms);});
+    if(!el._koalaWatch){el._koalaWatch=1;
+      var force=function(){try{draw(_cv,performance.now());}catch(e){}};
+      addEventListener('pageshow',force);addEventListener('resize',force);
+      document.addEventListener('visibilitychange',force);
+      setInterval(function(){var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight)force();},1500);}
     if(el.parentNode)return;
     var visitor=document.getElementById('koala-visitor');
     if(visitor&&visitor.parentNode){
@@ -1781,7 +1793,7 @@
     box.setAttribute('aria-label',T.tap);
     function mkVideo(cls){
       var el=document.createElement('video');el.className=cls;
-      el.src=API+'/stats-anim.mp4';el.poster=API+'/stats-poster.jpg';
+      el.src='/koala/intro.mp4';el.poster='/koala/intro-poster.jpg';
       el.muted=true;el.loop=true;el.playsInline=true;
       el.setAttribute('muted','');el.setAttribute('playsinline','');
       el.setAttribute('webkit-playsinline','');el.setAttribute('aria-hidden','true');
@@ -1791,7 +1803,12 @@
     }
     var bgv=null;
     var frame=document.createElement('div');frame.className='kiv-frame';
-    var v=mkVideo('kiv-main');frame.appendChild(v);
+    var poster=document.createElement('img');poster.src='/koala/intro-poster.jpg';poster.alt='';poster.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:cover';
+    frame.appendChild(poster);
+    var v=mkVideo('kiv-main');v.style.opacity='0';v.style.transition='opacity .35s ease';
+    v.addEventListener('canplay',function(){v.style.opacity='1';},{once:true});
+    v.addEventListener('playing',function(){v.style.opacity='1';},{once:true});
+    frame.appendChild(v);
     var veil=document.createElement('div');veil.className='kiv-veil';box.appendChild(veil);
     var flash=document.createElement('div');flash.className='kiv-flash';box.appendChild(flash);
     if(!reduced){
@@ -1846,6 +1863,7 @@
     box.appendChild(frame);
     box.appendChild(core);
     document.body.appendChild(box);
+    var pp=document.getElementById('koala-prepaint');if(pp)pp.remove();
     document.body.classList.add('kiv-lock');
     if(!reduced){[v].forEach(function(el){var pr=el.play();if(pr&&pr.catch)pr.catch(function(){});});}
     var done=false;

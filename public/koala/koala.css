@@ -631,3 +631,9 @@ animation:kiv-orbit 14s linear infinite}
 /* v45 globe visibility + intro poster fallback */
 #koala-globe canvas{background:radial-gradient(circle at 50% 45%,rgba(14,90,140,.55),rgba(4,20,40,.25) 62%,transparent 78%)}
 #koala-intro-v37 .kiv-frame{background:#1a1030 url('https://cf-route-updater.john-box01.workers.dev/stats-poster.jpg') center/cover no-repeat}
+
+/* v46 first paint: never white/black, poster-backed circular intro */
+html,body{background-color:#120d1a!important}
+#koala-intro-v37 .kiv-frame{background:#1a1030 url('/koala/intro-poster.jpg') center/cover no-repeat}
+#koala-intro-v37 .kiv-main{background:transparent}
+#koala-globe canvas{background:radial-gradient(circle at 50% 45%,rgba(20,110,170,.65),rgba(4,20,40,.35) 62%,transparent 78%)}

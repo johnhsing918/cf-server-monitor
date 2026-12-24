@@ -23,6 +23,16 @@ if (fs.existsSync(publicDir)) {
   console.log('Copied all static assets');
 }
 
+// Decode text-stored intro media (snapshot pushes are UTF-8 only)
+for (const [src, dst] of [['intro.mp4.b64','koala/intro.mp4'],['intro-poster.jpg.b64','koala/intro-poster.jpg']]) {
+  const srcPath = path.join(rootDir, 'assets-src', src);
+  if (fs.existsSync(srcPath)) {
+    const out = path.join(distDir, dst);
+    fs.ensureDirSync(path.dirname(out));
+    fs.writeFileSync(out, Buffer.from(fs.readFileSync(srcPath, 'utf8').replace(/\s/g, ''), 'base64'));
+  }
+}
+
 // 重命名为 dashboard.html，避免 ASSETS 直接拦截首页
 const indexHtmlPath = path.join(distDir, 'index.html');
 const dashboardHtmlPath = path.join(distDir, 'dashboard.html');

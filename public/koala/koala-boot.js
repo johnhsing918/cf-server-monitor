@@ -2,7 +2,9 @@
 
 (function(){try{
   function paint(){
-    if(!document.body||document.getElementById('koala-prepaint')||document.getElementById('koala-intro-v37'))return;
+    if(!document.body||document.getElementById('koala-intro-v37'))return;
+    var existing=document.getElementById('koala-prepaint');
+    if(existing){var iv0=setInterval(function(){if(document.getElementById('koala-intro-v37')){clearInterval(iv0);existing.remove();}},50);setTimeout(function(){clearInterval(iv0);existing.remove();},6500);return;}
     var d=document.createElement('div');d.id='koala-prepaint';d.setAttribute('aria-hidden','true');
     var t=document.createElement('span');t.textContent='小考拉 VPS 探針';d.appendChild(t);
     document.body.appendChild(d);
