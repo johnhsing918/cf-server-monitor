@@ -28,7 +28,7 @@ DNS清除 = script-name=DNS清除,update-interval=600,icon=cube,icon-color=#AFE5
 節點IP純淨度 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=purity,script-update-interval=0
 節點資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=node,script-update-interval=0
 網速測試 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=speed,script-update-interval=0
-串流媒體解鎖檢測 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=stream,script-update-interval=0
+串流媒體解鎖檢測 = type=generic,timeout=60,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=stream,script-update-interval=0
 今日天氣 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=weather,script-update-interval=0
 網路介面資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=interface,script-update-interval=0
 活躍請求 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=active,script-update-interval=0

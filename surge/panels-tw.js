@@ -43,9 +43,33 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
   if(P==='speed'){const a=await get('https://speed.cloudflare.com/__down?bytes=1000');const t=Date.now();const r=await get('https://speed.cloudflare.com/__down?bytes=3000000');const sec=(Date.now()-t)/1000;const mbps=r.data.length*8/sec/1e6;
    return done('網速測試',`下行速率：${mbps.toFixed(0)} Mbps\n網路延遲：${a.ms} ms\n測試耗時：${sec.toFixed(1)}s`,'tortoise','#30D158');}
   if(P==='stream'){const d=await ipInfo();const cc=d.countryCode||'??';
-   const [yt,nf,di]=await Promise.all([get('https://www.youtube.com/premium'),get('https://www.netflix.com/title/80018499'),get('https://www.disneyplus.com/')]);
-   const ok=r=>r.status>=200&&r.status<400?'已解鎖':'未解鎖';
-   return done('串流媒體解鎖檢測',`YouTube：${ok(yt)} ➟ ${cc}\nNetflix：${ok(nf)} ➟ ${cc}\nDisney+：${ok(di)} ➟ ${cc}`,'play.tv.fill','#FF2D55');}
+   // 依 RegionRestrictionCheck 清單擴充；狀態碼+關鍵字啟發式判斷，⚠️=無法確定
+   const svc=[
+    ['🌍 國際',[
+     ['DAZN','https://www.dazn.com/'],['Disney+','https://www.disneyplus.com/'],
+     ['Netflix','https://www.netflix.com/title/80018499'],['YouTube Premium','https://www.youtube.com/premium'],
+     ['Prime Video','https://www.primevideo.com/'],['TVBAnywhere+','https://www.tvbanywhere.com/'],
+     ['Spotify','https://www.spotify.com/tw/'],['iQIYI 海外','https://www.iq.com/'],
+     ['ChatGPT','https://chatgpt.com/'],['Google Gemini','https://gemini.google.com/'],
+     ['Claude','https://claude.ai/'],['Reddit','https://www.reddit.com/'],
+     ['Steam','https://store.steampowered.com/']]],
+    ['🇹🇼 台灣',[
+     ['巴哈姆特動畫瘋','https://ani.gamer.com.tw/','動畫瘋'],
+     ['KKTV','https://www.kktv.me/'],['LiTV','https://www.litv.tv/'],
+     ['MyVideo','https://www.myvideo.net.tw/'],['4GTV','https://www.4gtv.tv/'],
+     ['LINE TV','https://www.linetv.tw/'],['Hami Video','https://hamivideo.hinet.net/'],
+     ['CatchPlay+','https://www.catchplay.com/tw'],['HBO Max','https://www.max.com/tw/zh'],
+     ['Bilibili 台灣限定','https://www.bilibili.com/bangumi/play/ss425',''],
+     ['SonyLiv','https://www.sonyliv.com/']]]];
+   const judge=(r,kw)=>{if(r.e||!r.status)return'⚠️ 逾時';
+    if(r.status===403||r.status===451)return'❌ 未解鎖';
+    if(r.status>=200&&r.status<400){if(kw&&r.data&&r.data.indexOf(kw)<0)return'⚠️ 待確認';return'✅ 已解鎖'}
+    return'⚠️ '+r.status};
+   const out=[`出口地區：${flag(cc)} ${cc==='TW'?'台灣':cc}`];
+   for(const [grp,list] of svc){out.push('— '+grp+' —');
+    const rs=await Promise.all(list.map(async s=>`${s[0]}：${judge(await get(s[1]),s[2])}`));
+    out.push(...rs);}
+   return done('串流媒體解鎖檢測',out.join('\n'),'play.tv.fill','#FF2D55');}
   if(P==='weather'){const r=await get('https://api.open-meteo.com/v1/forecast?latitude=24.99&longitude=121.30&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=Asia%2FTaipei');
    const d=JSON.parse(r.data),c=d.current,dy=d.daily;const wm={0:'晴',1:'大致晴朗',2:'多雲',3:'陰',45:'霧',51:'毛毛雨',61:'小雨',63:'中雨',65:'大雨',80:'陣雨',95:'雷雨'};
    const dirs=['北風','東北風','東風','東南風','南風','西南風','西風','西北風'];const dir=dirs[Math.round(c.wind_direction_10m/45)%8];
