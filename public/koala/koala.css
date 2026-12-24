@@ -721,3 +721,10 @@ color:rgba(251,207,232,.72)!important;text-shadow:0 0 12px rgba(244,114,182,.35)
 /*v54 perf*/
 *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
 .server-card,.chart-card,.stat-card,.terminal-header{transition:none!important}
+
+/*v55 audit: empty-card/black-star/petal fixes*/
+.server-card,.stat-card,#koala-visitor,#koala-globe,#koala-overview,#koala-arena,#koala-story{content-visibility:visible!important;contain:none!important}
+.mikus-background-petal,.mikus-background-petals,.mikus-sakura,[class*="background-petal"]{display:none!important;visibility:hidden!important}
+#koala-sky{z-index:0!important}
+#koala-sky .kstar{max-width:3px!important;max-height:3px!important}
+#koala-visitor{min-height:120px}

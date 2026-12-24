@@ -193,7 +193,7 @@ export default {
 
     // Koala fork: assets uploaded via API may carry octet-stream MIME;
     // rewrite JS/CSS types so browsers execute them.
-    if (method === 'GET' && env.ASSETS && /^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)) {
+    if ((method === 'GET' || method === 'HEAD') && env.ASSETS && /^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)) {
       const assetRes = await env.ASSETS.fetch(request);
       if (assetRes.ok) {
         const headers = new Headers(assetRes.headers);
@@ -201,8 +201,14 @@ export default {
         else if (path.endsWith('.css')) headers.set('Content-Type', 'text/css;charset=UTF-8');
         else if (path.endsWith('.json')) headers.set('Content-Type', 'application/json;charset=UTF-8');
         else if (path.endsWith('.svg')) headers.set('Content-Type', 'image/svg+xml');
-        headers.delete('X-Content-Type-Options');
-        return new Response(assetRes.body, { status: assetRes.status, headers });
+        headers.set('X-Content-Type-Options', 'nosniff');
+        // Hashed /static and versioned /koala assets are immutable; flags short cache.
+        if (path.startsWith('/static/') || url.searchParams.has('v')) {
+          headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          headers.set('Cache-Control', 'public, max-age=86400');
+        }
+        return new Response(method === 'HEAD' ? null : assetRes.body, { status: assetRes.status, headers });
       }
     }
 
