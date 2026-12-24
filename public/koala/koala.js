@@ -1,4 +1,8 @@
-// Koala native beautification v39
+// Koala v48 premium minimal
+(function(){if(window.__koalaV48)throw new Error('koala-duplicate');window.__koalaV48=1;
+var IDS=['koala-visitor','koala-globe','koala-overview','koala-arena','koala-funbar','koala-story','koala-sky','koala-sparkles','koala-top','koala-intro-v37','koala-prepaint'];
+function dedupe(){IDS.forEach(function(id){var all=document.querySelectorAll('#'+id);for(var i=1;i<all.length;i++)all[i].remove();});}
+document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})();
 
 // koala-force-dark-v6: pin dark theme, strip light class
 (function(){
@@ -67,7 +71,7 @@
 (function(){
   function tag(){document.querySelectorAll('.server-card:not(.koala-in)').forEach(function(c,i){c.style.animationDelay=(i%3)*0.08+'s';c.classList.add('koala-in');});}
   tag();new MutationObserver(tag).observe(document.documentElement,{childList:true,subtree:true});
-  var b=document.createElement('button');b.id='koala-top';b.textContent='🐨';b.title='回到頂部';
+  var b=document.createElement('button');b.id='koala-top';b.textContent='↑';b.title='回到頂部';
   b.onclick=function(){window.scrollTo({top:0,behavior:'smooth'});};
   document.body.appendChild(b);
   addEventListener('scroll',function(){b.classList.toggle('show',scrollY>500);},{passive:true});
@@ -195,8 +199,7 @@
 
 // koala-decor-v6: sparkles, scroll bar, card accents, live clock
 (function(){
-  function sparkles(){
-    if(document.getElementById('koala-sparkles'))return;
+  function sparkles(){return;
     var box=document.createElement('div');box.id='koala-sparkles';box.setAttribute('aria-hidden','true');
     for(var i=0;i<12;i++){
       var s=document.createElement('i'),sz=(Math.random()*2.4+1.2).toFixed(1);
@@ -301,7 +304,7 @@
     box.appendChild(head);
     var grid=el('div','ko-grid');grid.id='ko-grid';
     box.appendChild(grid);
-    box.appendChild(el('div','ko-foot','🐨 小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測'));
+    box.appendChild(el('div','ko-foot','小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測'));
     return box;
   }
   function place(){
@@ -376,7 +379,7 @@
       var dot=el('span','ko-dot'+(online?'':' off'));
       nameRow.appendChild(dot);
       nameRow.appendChild(el('span',null,(FLAG[s.region]||'')+s.name));
-      if(s.name===fastest&&online)nameRow.appendChild(el('span','ko-crown','👑 湖南最快'));
+      if(s.name===fastest&&online)nameRow.appendChild(el('span','ko-crown','湖南最快 ✦'));
       nameRow.appendChild(el('span',stateCls,state));
       card.appendChild(nameRow);
       var big=el('div','ko-big');
@@ -409,9 +412,9 @@
       meta.appendChild(el('span',null,'↑ '+fmtSpeed(s.net_out_speed)));
       if(s.boot_time){
         var days=Math.floor((Date.now()-Number(s.boot_time))/86400000);
-        if(days>=0)meta.appendChild(el('span',null,'⏱ 已運行 '+days+' 天'));
+        if(days>=0)meta.appendChild(el('span',null,'已運行 '+days+' 天'));
       }
-      if(s.tags)meta.appendChild(el('span',null,'🏷 '+s.tags.split(',').slice(0,3).join(' · ')));
+      if(s.tags)meta.appendChild(el('span',null,''+s.tags.split(',').slice(0,3).join(' · ')));
       card.appendChild(meta);
       grid.appendChild(card);
       var vals=(s.ping||[]).map(function(p){return p.ct;})
@@ -491,7 +494,7 @@
   }catch(e){}
   // splash
   var splash=el('div');splash.id='koala-splash';
-  splash.appendChild(el('div','ksp-koala','🐨'));
+  splash.appendChild(el('div','ksp-koala',''));
   splash.appendChild(el('div',null,'小考拉 VPS 探針載入中…'));
   function showSplash(){
     if(document.body&&!document.getElementById('koala-splash'))
@@ -502,13 +505,13 @@
   // festival
   function festival(){
     var d=new Date(),m=d.getMonth()+1,day=d.getDate();
-    if(m===12&&day===24)return{t:'🎄 平安夜快樂！雪花飄飄，三台機器陪你過節 🐨',snow:true};
-    if(m===12&&day===25)return{t:'🎅 聖誕快樂！Merry Christmas 🎁',snow:true};
-    if(m===12&&day===31)return{t:'🎆 跨年夜！倒數迎接新的一年',snow:true};
-    if(m===1&&day===1)return{t:'🎉 新年快樂！新的一年線路繼續快',snow:true};
-    if(m===2&&day===14)return{t:'💖 情人節快樂',snow:false};
-    if(m===10&&day===31)return{t:'🎃 萬聖節快樂',snow:false};
-    if(m===12||m===1||m===2)return{t:'❄️ 冬天到了，注意保暖',snow:true};
+    if(m===12&&day===24)return{t:'平安夜快樂雪花飄飄三台機器陪你過節',snow:false};
+    if(m===12&&day===25)return{t:'聖誕快樂Merry Christmas',snow:false};
+    if(m===12&&day===31)return{t:'跨年夜倒數迎接新的一年',snow:false};
+    if(m===1&&day===1)return{t:'新年快樂新的一年線路繼續快',snow:false};
+    if(m===2&&day===14)return{t:'情人節快樂',snow:false};
+    if(m===10&&day===31)return{t:'萬聖節快樂',snow:false};
+    if(m===12||m===1||m===2)return{t:'冬天到了注意保暖',snow:false};
     return null;
   }
   // sky: stars + meteors + snow
@@ -522,12 +525,7 @@
         's;animation-delay:-'+(Math.random()*3).toFixed(1)+'s';
       sky.appendChild(s);
     }
-    for(var j=0;j<1;j++){
-      var mt=el('span','kmeteor');
-      mt.style.cssText='left:'+(45+Math.random()*55)+'%;top:'+(Math.random()*38)+
-        '%;--d:'+(6+Math.random()*6).toFixed(1)+'s;animation-delay:'+(j*2.7)+'s';
-      sky.appendChild(mt);
-    }
+    
     var fest=festival();
     if(fest&&fest.snow){
       for(var k=0;k<12;k++){
@@ -550,8 +548,8 @@
     if(!bgmBtn)return;
     var playing=bgm&&!bgm.paused;
     bgmBtn.classList.toggle('kf-on',!!playing);
-    bgmBtn.textContent=playing?'🎵 BGM 播放中':
-      (store('koala-bgm')==='off'?'🔇 BGM 已關':'🎵 BGM');
+    bgmBtn.textContent=playing?'BGM 播放中':
+      (store('koala-bgm')==='off'?'BGM 已關':'BGM');
   }
   function ensureBgm(){
     if(bgm)return bgm;
@@ -588,23 +586,22 @@
     },{passive:true});
   });
   // weather
-  var WCODE={0:'☀️ 晴',1:'🌤️ 晴時多雲',2:'⛅ 多雲',3:'☁️ 陰',45:'🌫️ 霧',48:'🌫️ 霧',
-    51:'🌦️ 毛毛雨',53:'🌦️ 毛毛雨',55:'🌧️ 小雨',61:'🌧️ 小雨',63:'🌧️ 中雨',
-    65:'🌧️ 大雨',71:'🌨️ 小雪',73:'🌨️ 中雪',75:'❄️ 大雪',80:'🌦️ 陣雨',
-    81:'🌧️ 陣雨',82:'⛈️ 暴雨',95:'⛈️ 雷雨',96:'⛈️ 雷雨',99:'⛈️ 雷雨'};
+  var WCODE={0:'晴',1:'晴時多雲',2:'多雲',3:'陰',45:'霧',48:'霧',
+    51:'毛毛雨',53:'毛毛雨',55:'小雨',61:'小雨',63:'中雨',
+    65:'大雨',71:'小雪',73:'中雪',75:'大雪',80:'陣雨',
+    81:'陣雨',82:'暴雨',95:'雷雨',96:'雷雨',99:'雷雨'};
   function loadWeather(chip){
     fetch(API+'/weather').then(function(r){return r.json();}).then(function(d){
       if(!d||!d.ok||!d.places){chip.style.display='none';return;}
       chip.textContent=d.places.map(function(p){
-        return '📍'+p.name+' '+(WCODE[p.code]||'🌡️')+' '+
+        return p.name+' '+(WCODE[p.code]||'')+' '+
           (p.temp!=null?Math.round(p.temp)+'°C':'—')+
           (p.humidity!=null?' · 濕度'+Math.round(p.humidity)+'%':'');
       }).join('　');
     }).catch(function(){chip.style.display='none';});
   }
   // funbar + story placement: after arena, else after overview/globe
-  var THEMES=[['sakura','🌸 櫻花'],['ocean','🌊 海洋'],['mint','🍃 薄荷'],
-              ['gold','🌅 金橙'],['lavender','💜 薰衣草']];
+  var THEMES=[['sakura','櫻花'],['ocean','海洋'],['mint','薄荷'],['gold','金橙'],['lavender','薰衣草']];
   function applyTheme(name){
     if(name==='sakura')document.documentElement.removeAttribute('data-koala-theme');
     else document.documentElement.setAttribute('data-koala-theme',name);
@@ -624,10 +621,10 @@
       b.addEventListener('click',function(){applyTheme(t[0]);});
       row.appendChild(b);
     });
-    var musicBtn=el('button',null,'🎵 BGM');bgmBtn=musicBtn;bgmLabel();
+    var musicBtn=el('button',null,'BGM');bgmBtn=musicBtn;bgmLabel();
     musicBtn.addEventListener('click',function(){toggleMusic(musicBtn);});
     row.appendChild(musicBtn);
-    var fxBtn=el('button',null,'✨ 特效');
+    var fxBtn=el('button',null,'特效');
     function fxLabel(){fxBtn.classList.toggle('kf-on',store('koala-fx')!=='off');}
     fxBtn.addEventListener('click',function(){
       var off=store('koala-fx')==='off';
@@ -636,7 +633,7 @@
       if(sky)sky.style.display=off?'':'none';fxLabel();
     });
     fxLabel();row.appendChild(fxBtn);
-    var fontBtn=el('button',null,'🔤 圓體');
+    var fontBtn=el('button',null,'圓體');
     function fontLabel(){
       fontBtn.classList.toggle('kf-on',
         !document.documentElement.classList.contains('koala-font-off'));}
@@ -645,7 +642,7 @@
       store('koala-font',off?'off':'on');fontLabel();
     });
     fontLabel();row.appendChild(fontBtn);
-    var chip=el('span','kf-weather','🌡️ 天氣載入中…');
+    var chip=el('span','kf-weather','天氣載入中…');
     row.appendChild(chip);
     bar.appendChild(row);
     var fest=festival();
@@ -777,7 +774,7 @@
   // mascot
   var LINES=['🐨 嗨！我是小考拉，點我幹嘛呀','🌸 今天線路也穩穩的',
     '🏆 台灣那台到湖南最快哦','🎵 BGM 是《不是我的》哦','🎨 主題可以換五種顏色',
-    '❄️ 平安夜快樂！','📖 下面有今日數據故事','💖 謝謝你來看我的探針',
+    '平安夜快樂！','📖 下面有今日數據故事','💖 謝謝你來看我的探針',
     '🚀 美國、韓國、台灣三台都在跑','😴 夜深了也要注意休息哦'];
   function buildMascot(){
     if(document.getElementById('koala-mascot'))return;
@@ -1430,7 +1427,7 @@
   ['小考拉 BGM','Koala BGM','小考拉 BGM'],
   ['小考拉','Koala','小考拉'],
   ['領域','Domain','領域'],
-  ['🐨 小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測','🐨 Koala VPS Monitor · Hunan carrier latency updates every 20s · route labels measured by each VPS every 6h','🐨 小考拉 VPS 監視 · 湖南3キャリア遅延は20秒ごとに更新 · 回線ラベルは各VPSが6時間ごとに実測'],
+  ['小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測','🐨 Koala VPS Monitor · Hunan carrier latency updates every 20s · route labels measured by each VPS every 6h','🐨 小考拉 VPS 監視 · 湖南3キャリア遅延は20秒ごとに更新 · 回線ラベルは各VPSが6時間ごとに実測'],
   ['🎄 平安夜快樂！雪花飄飄，三台機器陪你過節 🐨','🎄 Merry Christmas Eve! Snow is falling, three servers keep you company 🐨','🎄 クリスマスイブおめでとう！雪が舞い、3台のサーバーが一緒にお祝い 🐨'],
   ['延遲越低越快 · 每行標出最快一台 · 每 20 秒更新','Lower latency is faster · fastest marked per row · updates every 20s','遅延が低いほど速い · 各行の最速を表示 · 20秒ごとに更新'],
   ['弧線從湖南出發流向三台 VPS · 圖例是即時湖南電信延遲 · 可以拖動旋轉地球','Arcs flow from Hunan to the three VPS · legend shows live Hunan Telecom latency · drag to spin','弧は湖南から3台のVPSへ · 凡例は湖南電信のリアルタイム遅延 · ドラッグで回転'],
@@ -1454,8 +1451,8 @@
   ['🎵 BGM 是《不是我的》哦','🎵 BGM is “Not Mine”','🎵 BGMは《不是我的》だよ'],
   ['🌸 今天線路也穩穩的','🌸 Routes are stable today','🌸 今日も回線は安定'],
   ['😴 夜深了也要注意休息哦','😴 It is late, get some rest','😴 夜更かし注意、休んでね'],
-  ['❄️ 冬天到了，注意保暖','❄️ Winter is here, stay warm','❄️ 冬だよ、暖かくしてね'],
-  ['❄️ 平安夜快樂！','❄️ Merry Christmas Eve!','❄️ クリスマスイブおめでとう！'],
+  ['冬天到了，注意保暖','Winter is here, stay warm','冬だよ、暖かくしてね'],
+  ['平安夜快樂！','Merry Christmas Eve!','クリスマスイブおめでとう！'],
   ['🎃 萬聖節快樂','🎃 Happy Halloween','🎃 ハッピーハロウィン'],
   ['💖 情人節快樂','💖 Happy Valentine Day','💖 ハッピーバレンタイン'],
   ['正在讀三台機器的故事…','Reading the story of three servers…','3台のサーバーの物語を読み込み中…'],
@@ -1479,7 +1476,7 @@
   ['湖南市級 · TCP443','Hunan cities · TCP443','湖南市級 · TCP443'],
   ['湖南最快線路','fastest route to Hunan','湖南への最速回線'],
   ['湖南最快','Fastest to Hunan','湖南最速'],
-  ['👑 湖南最快','👑 Fastest to Hunan','👑 湖南最速'],
+  ['湖南最快 ✦','👑 Fastest to Hunan','👑 湖南最速'],
   ['湖南電信延遲走勢','Hunan Telecom latency trend','湖南電信 遅延推移'],
   ['湖南電信','Hunan Telecom','湖南電信'],
   ['湖南聯通','Hunan Unicom','湖南聯通'],
@@ -1525,7 +1522,7 @@
   ['📊 本月流量','📊 Monthly traffic','📊 今月の通信量'],
   ['💾 磁碟','💾 Disk','💾 ディスク'],
   ['⚙️ 負載 / 連接','⚙️ Load / Conn','⚙️ 負荷 / 接続'],
-  ['⏱ 已運行 ','⏱ Up ','⏱ 稼働 '],
+  ['已運行 ','⏱ Up ','⏱ 稼働 '],
   ['已運行 ','Up ','稼働 '],
   ['更新於 ','Updated ','更新 '],
   ['更新失敗，稍後自動重試','Update failed, retrying soon','更新失敗、まもなく再試行'],
@@ -1536,11 +1533,11 @@
   ['良好','Good','良好'],
   ['注意','Warning','注意'],
   ['離線','Offline','オフライン'],
-  ['🎵 BGM 播放中','🎵 BGM playing','🎵 BGM再生中'],
-  ['🔇 BGM 已關','🔇 BGM off','🔇 BGMオフ'],
+  ['BGM 播放中','🎵 BGM playing','🎵 BGM再生中'],
+  ['BGM 已關','🔇 BGM off','🔇 BGMオフ'],
   ['玩一玩','Play','遊ぶ'],
-  ['✨ 特效','✨ Effects','✨ エフェクト'],
-  ['🔤 圓體','🔤 Round font','🔤 丸文字'],
+  ['特效','✨ Effects','✨ エフェクト'],
+  ['圓體','🔤 Round font','🔤 丸文字'],
   ['🌸 櫻花','🌸 Sakura','🌸 桜'],
   ['💜 薰衣草','💜 Lavender','💜 ラベンダー'],
   ['🌊 海洋','🌊 Ocean','🌊 オーシャン'],
@@ -1556,7 +1553,7 @@
   ['🧭 瀏覽器','🧭 Browser','🧭 ブラウザ'],
   ['🕐 時區','🕐 Timezone','🕐 タイムゾーン'],
   ['📡 網絡','📡 Network','📡 ネットワーク'],
-  ['🌡️ 天氣載入中…','🌡️ Weather loading…','🌡️ 天気読み込み中…'],
+  ['天氣載入中…','🌡️ Weather loading…','🌡️ 天気読み込み中…'],
   ['濕度','Humidity','湿度'],
   ['早上好','Good morning','おはよう'],
   ['午安','Good noon','こんにちは'],
@@ -1592,22 +1589,22 @@
   ['巴西','Brazil','ブラジル'],
   ['澳洲','Australia','オーストラリア'],
   ['紐西蘭','New Zealand','ニュージーランド'],
-  ['☀️ 晴','☀️ Sunny','☀️ 晴れ'],
-  ['🌤️ 晴時多雲','🌤️ Partly cloudy','🌤️ 晴れ時々曇り'],
-  ['⛅ 多雲','⛅ Cloudy','⛅ 曇り'],
-  ['☁️ 陰','☁️ Overcast','☁️ 曇天'],
-  ['🌫️ 霧','🌫️ Fog','🌫️ 霧'],
-  ['🌦️ 毛毛雨','🌦️ Drizzle','🌦️ 霧雨'],
-  ['🌦️ 陣雨','🌦️ Showers','🌦️ にわか雨'],
-  ['🌧️ 小雨','🌧️ Light rain','🌧️ 小雨'],
-  ['🌧️ 中雨','🌧️ Rain','🌧️ 雨'],
-  ['🌧️ 大雨','🌧️ Heavy rain','🌧️ 大雨'],
-  ['🌧️ 陣雨','🌧️ Showers','🌧️ にわか雨'],
-  ['⛈️ 雷雨','⛈️ Thunderstorm','⛈️ 雷雨'],
-  ['⛈️ 暴雨','⛈️ Storm','⛈️ 暴風雨'],
-  ['🌨️ 小雪','🌨️ Light snow','🌨️ 小雪'],
-  ['🌨️ 中雪','🌨️ Snow','🌨️ 雪'],
-  ['❄️ 大雪','❄️ Heavy snow','❄️ 大雪'],
+  ['晴','Sunny','晴れ'],
+  ['晴時多雲','Partly cloudy','晴れ時々曇り'],
+  ['多雲','Cloudy','曇り'],
+  ['陰','Overcast','曇天'],
+  ['霧','Fog','霧'],
+  ['毛毛雨','Drizzle','霧雨'],
+  ['陣雨','Showers','にわか雨'],
+  ['小雨','Light rain','小雨'],
+  ['中雨','Rain','雨'],
+  ['大雨','Heavy rain','大雨'],
+  ['陣雨','Showers','にわか雨'],
+  ['雷雨','Thunderstorm','雷雨'],
+  ['暴雨','Storm','暴風雨'],
+  ['小雪','Light snow','小雪'],
+  ['中雪','Snow','雪'],
+  ['大雪','Heavy snow','大雪'],
   ['選 ','pick ','選択：'],
   ['，到',', to',', '],
   ['的 ',' at ',' の '],

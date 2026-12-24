@@ -672,3 +672,8 @@ html,body{background-color:#120d1a!important}
   border:1px solid rgba(165,243,252,.22)!important;color:rgba(224,250,255,.92)!important}
 @media(max-width:640px){#koala-visitor,#koala-globe{margin:10px!important;padding:18px 16px 14px!important;border-radius:20px!important}
 #koala-visitor .kv-chips{grid-template-columns:1fr}}
+
+/* v48 premium minimal sci-fi declutter */
+.mikus-background-petal,.kiv-petal,.ksnow,.kmeteor,#koala-sparkles{display:none!important}
+#koala-sky .kstar{opacity:.35}
+html,body{background:#0b0714!important}
