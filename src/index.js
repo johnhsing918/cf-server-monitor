@@ -488,6 +488,10 @@ export default {
         await checkResourceAlerts(env, { siteSettings });
         debug('[Cron] 资源负载告警检测完成');
       }
+      if (minute === 0) {
+        if (day === 0 && hour === 0) await weeklyCleanup(env.DB);
+        await checkExpiringServers(env.DB, { scheduled: true, now: now.getTime() });
+      }
     } else if (cron === '0 * * * *') {
       if (day === 0 && hour === 0) {
         debug('[Cron] 开始执行每周数据清理任务（表轮换）');

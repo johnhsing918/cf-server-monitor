@@ -37,30 +37,6 @@ const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => 
   "'": '&#39;'
 }[char]))
 
-const renderMikusStartupLoading = (siteTitle) => {
-  const loading = document.getElementById('loading')
-  if (!loading || loading.dataset.mikusRendered === '1') return
-
-  const title = escapeHtml(String(siteTitle || 'CF Server Monitor').trim() || 'CF Server Monitor')
-  const loliUrl = getMikusAssetUrl('loli.gif')
-  const logoUrl = getMikusAssetUrl('miku.png')
-  loading.dataset.mikusRendered = '1'
-  loading.classList.add('mikus-startup')
-  loading.innerHTML = `
-    <div class="mikus-startup-loading">
-      <img class="mikus-startup-gif" src="${loliUrl}" alt="Loading">
-      <div class="mikus-startup-brand">
-        <img class="mikus-startup-logo" src="${logoUrl}" alt="">
-        <span>${title}</span>
-      </div>
-      <div class="mikus-startup-progress" aria-hidden="true">
-        <div class="mikus-startup-progress-fill"></div>
-      </div>
-      <div class="mikus-startup-status">$ Initializing...</div>
-    </div>
-  `
-}
-
 const applyStartupThemeOptions = (config) => {
   const enabled = isMikusThemeEnabled(config?.theme_options)
   setMikusThemeClass(enabled)
@@ -68,9 +44,6 @@ const applyStartupThemeOptions = (config) => {
     applyCustomColors(config?.theme_options)
   } catch (error) {
     console.error('Failed to apply custom colors:', error)
-  }
-  if (enabled) {
-    renderMikusStartupLoading(config?.site_title)
   }
 }
 
