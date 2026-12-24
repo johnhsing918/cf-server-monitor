@@ -194,13 +194,16 @@ export default {
     // Koala fork: assets uploaded via API may carry octet-stream MIME;
     // rewrite JS/CSS types so browsers execute them.
     if ((method === 'GET' || method === 'HEAD') && env.ASSETS && /^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)) {
-      const assetRes = await env.ASSETS.fetch(request);
+      const assetRes = await env.ASSETS.fetch(method === 'HEAD' ? new Request(request.url, { method: 'GET', headers: request.headers }) : request);
       if (assetRes.ok) {
         const headers = new Headers(assetRes.headers);
         if (path.endsWith('.js')) headers.set('Content-Type', 'application/javascript;charset=UTF-8');
         else if (path.endsWith('.css')) headers.set('Content-Type', 'text/css;charset=UTF-8');
         else if (path.endsWith('.json')) headers.set('Content-Type', 'application/json;charset=UTF-8');
         else if (path.endsWith('.svg')) headers.set('Content-Type', 'image/svg+xml');
+        else if (path.endsWith('.mp4')) headers.set('Content-Type', 'video/mp4');
+        else if (path.endsWith('.jpg') || path.endsWith('.jpeg')) headers.set('Content-Type', 'image/jpeg');
+        else if (path.endsWith('.png')) headers.set('Content-Type', 'image/png');
         headers.set('X-Content-Type-Options', 'nosniff');
         // Hashed /static and versioned /koala assets are immutable; flags short cache.
         if (path.startsWith('/static/') || url.searchParams.has('v')) {
