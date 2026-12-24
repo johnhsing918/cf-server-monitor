@@ -66,7 +66,7 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
      ['DAZN','https://www.dazn.com/'],['Disney+','https://www.disneyplus.com/'],
      ['Netflix','https://www.netflix.com/title/80018499'],['YouTube Premium','https://www.youtube.com/premium'],
      ['Prime Video','https://www.primevideo.com/'],['TVBAnywhere+','https://www.tvbanywhere.com/'],
-     ['Spotify','https://www.spotify.com/tw/'],['iQIYI 海外','https://www.iq.com/'],
+     ['Spotify','https://www.spotify.com/tw/'],['iQIYI 海外','https://www.iq.com/','','iq'],
      ['ChatGPT','https://chatgpt.com/'],['Google Gemini','https://gemini.google.com/'],
      ['Claude','https://console.anthropic.com/'],['Reddit','https://www.reddit.com/'],
      ['Steam','https://store.steampowered.com/']]],
@@ -76,17 +76,21 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
      ['MyVideo','https://www.myvideo.net.tw/'],['4GTV','https://www.4gtv.tv/'],
      ['LINE TV','https://www.linetv.tw/'],['Hami Video','https://hamivideo.hinet.net/'],
      ['CatchPlay+','https://www.catchplay.com/tw'],['HBO Max','https://www.max.com/tw/zh'],
-     ['Bilibili 台灣限定','https://www.bilibili.com/bangumi/play/ss425',''],
+     ['Bilibili 台灣限定','https://api.bilibili.com/pgc/player/web/playurl?avid=50762638&cid=100279344&qn=0&type=&otype=json&ep_id=268176&fourk=1&fnver=0&fnval=16&module=bangumi','','bili'],
      ['SonyLiv','https://apiv2.sonyliv.com/']]]];
-   const judge=(r,kw)=>{if(r.e||!r.status)return'⚠️ 逾時';
-    if(/not available in your (country|region)|unavailable in your|app-unavailable|geoblocked|地區.*不支援|所在地區.*無法/i.test(r.data||''))return'❌ 未解鎖';
+   const judge=(r,kw,type)=>{if(r.e||!r.status)return'⚠️ 逾時';
+    // Bilibili 台灣限定：官方播放 API，code 0=可播，-10403=地區限制（頁面 HTML 內建文案會誤判，不可用）
+    if(type==='bili'){const m=(r.data||'').match(/"code"\s*:\s*(-?\d+)/);if(!m)return'⚠️ 待確認';return m[1]==='0'?'✅ 已解鎖':'❌ 未解鎖'}
+    // iQIYI 海外：首頁 200 且有站名即解鎖（宣傳文案含「地區限制」字樣，通用關鍵字會誤判）
+    if(type==='iq'){if(r.status>=200&&r.status<400&&/iQIYI|愛奇藝/i.test(r.data||''))return'✅ 已解鎖';if(r.status===403||r.status===451)return'❌ 未解鎖';return'⚠️ '+r.status}
+    if(/not available in your (country|region)|unavailable in your|app-unavailable|geoblocked/i.test(r.data||''))return'❌ 未解鎖';
     if(/just a moment|attention required|cf-chl|人機驗證/i.test(r.data||''))return'⚠️ 人機驗證';
     if(r.status===403||r.status===451)return'❌ 未解鎖';
     if(r.status>=200&&r.status<400){if(kw&&r.data&&r.data.indexOf(kw)<0)return'⚠️ 待確認';return'✅ 已解鎖'}
     return'⚠️ '+r.status};
    const out=[`檢測節點：${policy||'跟隨規則'}`,`出口地區：${flag(cc)} ${cc==='TW'?'台灣':cc}${d.query?'（'+d.query+'）':''}`];
    for(const [grp,list] of svc){out.push('— '+grp+' —');
-    const rs=await Promise.all(list.map(async s=>`${s[0]}：${judge(await get(s[1],policy||undefined),s[2])}`));
+    const rs=await Promise.all(list.map(async s=>{let r=await get(s[1],policy||undefined);if(s[3]==='bili'&&r.e)r=await get(s[1],policy||undefined);return `${s[0]}：${judge(r,s[2],s[3])}`}));
     out.push(...rs);}
    return done('串流媒體解鎖檢測',out.join('\n'),'play.tv.fill','#FF2D55');}
   if(P==='weather'){const r=await get('https://api.open-meteo.com/v1/forecast?latitude=24.99&longitude=121.30&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=Asia%2FTaipei');
