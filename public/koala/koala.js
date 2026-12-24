@@ -1872,9 +1872,9 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     function onKey(){dismiss();}
     // click: the preceding pointerdown already triggered the existing
     // BGM first-interaction handler (skipped if user set koala-bgm=off)
-    box.addEventListener('click',dismiss);
+    box.addEventListener('click',dismiss);box.addEventListener('pointerdown',dismiss);
     document.addEventListener('keydown',onKey,true);
-    var autoT=setTimeout(dismiss,6000);
+    var autoT=setTimeout(dismiss,3500);
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',build);
   else build();
