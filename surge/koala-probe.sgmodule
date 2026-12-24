@@ -1,0 +1,10 @@
+#!name=小考拉 VPS 探針
+#!desc=台灣／韓國春川／美國 VPS 狀態、延遲、CPU、記憶體、磁碟、流量，數據來自 koala.xiaokaola.cv。台灣一律 🇹🇼 青天白日滿地紅。
+#!category=小考拉
+#!author=Muse for 小考拉
+
+[Panel]
+小考拉 VPS 探針 = script-name=小考拉 VPS 探針,update-interval=60,icon=server.rack,icon-color=#22D3EE
+
+[Script]
+小考拉 VPS 探針 = type=generic,timeout=30,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/koala-probe.js,script-update-interval=0
