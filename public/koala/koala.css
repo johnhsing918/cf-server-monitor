@@ -714,3 +714,6 @@ text-shadow:0 0 6px rgba(249,168,212,.85),0 0 18px rgba(244,114,182,.55),0 0 42p
 #koala-globe .kg-title{color:#fbcfe8!important}
 html body .section-subtitle,html body .chart-subtitle,.kv-sub,.kg-sub{
 color:rgba(251,207,232,.72)!important;text-shadow:0 0 12px rgba(244,114,182,.35)}
+
+/* v53 splash title pink glow */
+#koala-intro-v37 .kiv-title,#koala-prepaint span{color:#fbcfe8!important;-webkit-text-fill-color:#fbcfe8!important;text-shadow:0 0 6px rgba(249,168,212,.9),0 0 18px rgba(244,114,182,.6),0 0 42px rgba(219,39,119,.4)!important}
