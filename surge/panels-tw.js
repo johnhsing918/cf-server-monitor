@@ -1,7 +1,7 @@
 // 小考拉臺灣繁體面板集 — 自研實現，臺灣一律 🇹🇼 青天白日滿地紅
 const arg={};try{($argument||'').split('&').forEach(s=>{const i=s.indexOf('=');if(i>0)arg[decodeURIComponent(s.slice(0,i))]=decodeURIComponent(s.slice(i+1))})}catch(e){}
 const P=arg.panel||'node';
-const done=(title,content,icon,color,style)=>{const o={title,content,icon:icon||arg.icon||'globe.asia.australia','icon-color':color||arg.color||'#6699FF'};if(style)o.style=style;return $done(o)};
+const done=(title,content,icon,color)=>$done({title,content,icon:icon||arg.icon||'globe.asia.australia','icon-color':color||arg.color||'#6699FF'});
 const get=(url)=>new Promise(r=>{const t=Date.now();$httpClient.get({url,timeout:10,headers:{'User-Agent':'Mozilla/5.0'}},(e,res,data)=>r({e,status:res&&res.status,data:data||'',ms:Date.now()-t}))});
 const api=(m,p,b)=>new Promise(r=>{try{$httpAPI(m,p,b||null,x=>r(x||{}))}catch(e){r({})}});
 const flag=c=>{if(!c||c.length!==2)return'🏳️';if(c==='TW')return'🇹🇼';return String.fromCodePoint(...[...c.toUpperCase()].map(x=>0x1F1E6+x.charCodeAt(0)-65))};
