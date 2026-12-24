@@ -5,13 +5,7 @@
     if(!document.body||document.getElementById('koala-intro-v37'))return;
     var existing=document.getElementById('koala-prepaint');
     if(existing){var iv0=setInterval(function(){if(document.getElementById('koala-intro-v37')){clearInterval(iv0);existing.remove();}},50);setTimeout(function(){clearInterval(iv0);existing.remove();},3000);return;}
-    var d=document.createElement('div');d.id='koala-prepaint';d.setAttribute('aria-hidden','true');
-    var t=document.createElement('span');t.textContent='小考拉 VPS 探針';d.appendChild(t);
-    document.body.appendChild(d);
-    var iv=setInterval(function(){
-      if(document.getElementById('koala-intro-v37')){clearInterval(iv);d.remove();}
-    },50);
-    setTimeout(function(){clearInterval(iv);d.remove();},3000);
+    /* v57 single splash: never create a second prepaint; HTML prepaint is the only one */
   }
   if(document.body)paint();
   else new MutationObserver(function(m,o){if(document.body){o.disconnect();paint();}})

@@ -728,3 +728,14 @@ color:rgba(251,207,232,.72)!important;text-shadow:0 0 12px rgba(244,114,182,.35)
 #koala-sky{z-index:0!important}
 #koala-sky .kstar{max-width:3px!important;max-height:3px!important}
 #koala-visitor{min-height:120px}
+
+/* v57 arena glow bars (purple-cyan-green, user screenshot) + premium dark glass cells; single splash */
+body:has(#koala-intro-v37) #koala-prepaint{display:none!important}
+#koala-arena{background:linear-gradient(165deg,rgba(32,28,60,.96),rgba(18,20,42,.97) 58%,rgba(13,16,34,.98))!important;border:1px solid rgba(167,139,250,.22)!important;box-shadow:0 22px 54px rgba(0,0,0,.48),inset 0 1px 0 rgba(255,255,255,.06),0 0 34px rgba(124,58,237,.10)!important}
+#koala-arena td.ka-cell{border:1px solid rgba(167,139,250,.18)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 12px 26px rgba(0,0,0,.30)!important}
+#koala-arena .ka-bar,#koala-arena .ka-track{height:7px!important;border-radius:999px;background:rgba(255,255,255,.07)!important;box-shadow:inset 0 1px 3px rgba(0,0,0,.55);overflow:visible!important;margin-top:8px}
+#koala-arena .ka-bar i,#koala-arena .ka-fill{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#c084fc 0%,#a78bfa 28%,#818cf8 48%,#22d3ee 74%,#34d399 100%)!important;box-shadow:0 0 10px rgba(167,139,250,.70),0 0 18px rgba(34,211,238,.38),0 0 26px rgba(52,211,153,.30)!important}
+#koala-arena .ka-grad{height:7px!important;background:linear-gradient(90deg,#34d399,#22d3ee 34%,#a78bfa 68%,#f472b6)!important;box-shadow:0 0 12px rgba(34,211,238,.45),0 0 20px rgba(167,139,250,.35)!important}
+#koala-arena td.ka-win{outline:1px solid rgba(52,211,153,.75)!important;box-shadow:inset 0 0 0 1px rgba(52,211,153,.30),0 0 24px rgba(52,211,153,.22)!important}
+#koala-arena .ka-mini,#koala-arena .ka-conclusion{background:linear-gradient(160deg,rgba(255,255,255,.045),rgba(255,255,255,.018))!important;border:1px solid rgba(167,139,250,.16)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.05)!important}
+#koala-arena .ka-badge{color:rgba(196,181,253,.92)!important;background:rgba(139,92,246,.10)!important;border:1px solid rgba(167,139,250,.30)!important}
