@@ -77,9 +77,9 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
      ['LINE TV','https://www.linetv.tw/'],['Hami Video','https://hamivideo.hinet.net/'],
      ['CatchPlay+','https://www.catchplay.com/tw'],['HBO Max','https://www.max.com/tw/zh'],
      ['Bilibili 台灣限定','https://www.bilibili.com/bangumi/play/ss425',''],
-     ['SonyLiv','https://www.sonyliv.com/']]]];
+     ['SonyLiv','https://apiv2.sonyliv.com/']]]];
    const judge=(r,kw)=>{if(r.e||!r.status)return'⚠️ 逾時';
-    if(/not available in your (country|region)|unavailable in your|app-unavailable|地區.*不支援|所在地區.*無法/i.test(r.data||''))return'❌ 未解鎖';
+    if(/not available in your (country|region)|unavailable in your|app-unavailable|geoblocked|地區.*不支援|所在地區.*無法/i.test(r.data||''))return'❌ 未解鎖';
     if(/just a moment|attention required|cf-chl|人機驗證/i.test(r.data||''))return'⚠️ 人機驗證';
     if(r.status===403||r.status===451)return'❌ 未解鎖';
     if(r.status>=200&&r.status<400){if(kw&&r.data&&r.data.indexOf(kw)<0)return'⚠️ 待確認';return'✅ 已解鎖'}
