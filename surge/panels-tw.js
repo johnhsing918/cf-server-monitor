@@ -7,14 +7,39 @@ const api=(m,p,b)=>new Promise(r=>{try{$httpAPI(m,p,b||null,x=>r(x||{}))}catch(e
 const flag=c=>{if(!c||c.length!==2)return'🏳️';if(c==='TW')return'🇹🇼';return String.fromCodePoint(...[...c.toUpperCase()].map(x=>0x1F1E6+x.charCodeAt(0)-65))};
 const cityMap={Taipei:'臺北',Taoyuan:'桃園',Taichung:'臺中',Tainan:'臺南',Kaohsiung:'高雄',Hsinchu:'新竹',Keelung:'基隆',Chiayi:'嘉義','New Taipei':'新北市',Changhua:'彰化',Nantou:'南投',Yunlin:'雲林',Pingtung:'屏東',Yilan:'宜蘭',Hualien:'花蓮',Taitung:'臺東',Penghu:'澎湖',Kinmen:'金門',Matsu:'馬祖'};
 const twName=(c,country)=>country==='TW'?'台灣':(c||'未知');
-async function ipInfo(){const r=await get('http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,org,as,query,proxy,hosting,mobile');try{return JSON.parse(r.data)}catch(e){return{}}}
+async function ipInfo(){const r=await get('http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,asname,reverse,mobile,proxy,hosting,query');try{return JSON.parse(r.data)}catch(e){return{}}}
 function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++}return n.toFixed(2)+' '+u[i]}
 (async()=>{
  try{
   if(P==='node'||P==='purity'){const d=await ipInfo();const loc=`${flag(d.countryCode)} ${twName(d.country,d.countryCode)}${d.city?' '+(cityMap[d.city]||d.city):''}`;
    if(P==='node')return done('節點資訊',`IP 位址：${d.query||'未知'}\n電信業者：${d.isp||d.org||'未知'}\n所在地：${loc}`,'globe.asia.australia','#6699FF');
-   const risk=(d.proxy?40:0)+(d.hosting?25:0);const native=!d.hosting&&!d.proxy;
-   return done('節點 IP 純淨度',`IPv4：${d.query||'未知'}\nASN：${d.as||'未知'}\n位置：${loc}\n原生 IP：${native?'✅ 是（原生）':'⚠️ 非原生'}\n${risk<30?'✅ 低風險':'⚠️ 風險較高'} (${risk})`,'checkmark.seal.fill','#0A84FF');}
+   let w={};try{const r=await get('https://ipwho.is/'+(d.query||''));w=JSON.parse(r.data)}catch(e){}
+   const conn=w.connection||{},tz=w.timezone||{};
+   const typeMap={hosting:'機房／託管',business:'企業',education:'教育',government:'政府',mobile:'行動網路',residential:'住宅寬頻',isp:'電信業者'};
+   const factors=[];let risk=0;
+   if(d.proxy){risk+=40;factors.push('代理／VPN +40')}
+   if(d.hosting){risk+=25;factors.push('機房 IP +25')}
+   if(conn.type==='hosting'&&!d.hosting){risk+=15;factors.push('連線類型為託管 +15')}
+   if(d.mobile)factors.push('行動網路 +0');
+   risk=Math.min(100,risk);
+   const native=!d.hosting&&!d.proxy&&conn.type!=='hosting';
+   const grade=risk<15?'✅ 純淨':risk<30?'✅ 低風險':risk<60?'⚠️ 中風險':'🚨 高風險';
+   const lines=[`IPv4：${d.query||w.ip||'未知'}`,`ASN：${d.as||(conn.asn?'AS'+conn.asn:'未知')}`];
+   if(d.asname)lines.push(`ASN 名稱：${d.asname}`);
+   lines.push(`電信業者：${d.isp||conn.isp||'未知'}`);
+   const org=d.org||conn.org;if(org&&org!==d.isp)lines.push(`組織：${org}`);
+   lines.push(`位置：${loc}${d.regionName&&d.regionName!==d.city?' '+d.regionName:''}${d.zip?' '+d.zip:''}`);
+   if(d.timezone||tz.id)lines.push(`時區：${d.timezone||tz.id}${tz.utc?' (UTC'+tz.utc+')':''}`);
+   if(d.lat!=null&&d.lon!=null)lines.push(`座標：${(+d.lat).toFixed(3)}, ${(+d.lon).toFixed(3)}`);
+   if(conn.type)lines.push(`連線類型：${typeMap[conn.type]||conn.type}`);
+   if(conn.domain)lines.push(`業者網域：${conn.domain}`);
+   if(conn.rir)lines.push(`註冊機構：${String(conn.rir).toUpperCase()}`);
+   if(d.reverse)lines.push(`反向 DNS：${d.reverse}`);
+   lines.push(`代理／VPN：${d.proxy?'⚠️ 是':'✅ 否'}`,`機房 IP：${d.hosting?'⚠️ 是':'✅ 否'}`,`行動網路：${d.mobile?'是':'否'}`);
+   lines.push(`原生 IP：${native?'✅ 是（原生）':'⚠️ 非原生'}`);
+   lines.push(`${grade}（風險分 ${risk}/100）`);
+   lines.push(`風險因子：${factors.length?factors.join('、'):'無'}`);
+   return done('節點 IP 純淨度',lines.join('\n'),'checkmark.seal.fill','#0A84FF');}
   if(P==='speed'){const a=await get('https://speed.cloudflare.com/__down?bytes=1000');const t=Date.now();const r=await get('https://speed.cloudflare.com/__down?bytes=3000000');const sec=(Date.now()-t)/1000;const mbps=r.data.length*8/sec/1e6;
    return done('網速測試',`下行速率：${mbps.toFixed(0)} Mbps\n網路延遲：${a.ms} ms\n測試耗時：${sec.toFixed(1)}s`,'tortoise','#30D158');}
   if(P==='stream'){const d=await ipInfo();const cc=d.countryCode||'??';
