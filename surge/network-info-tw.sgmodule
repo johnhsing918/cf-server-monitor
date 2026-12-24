@@ -1,0 +1,16 @@
+#!name=網路資訊 𝕏 臺灣繁體版
+#!desc=國內外 IP、電信業者、ASN、位置、代理策略。臺灣繁體中文，台灣顯示青天白日滿地紅國旗 🇹🇼。Fork 自 xream network-info。
+#!category=小考拉
+#!author=@keywos @xream, Taiwan fork by Muse
+#!arguments=DOMESTIC_IPv4:spcn,DOMESTIC_IPv6:ddnspod,LANDING_IPv4:ipapi,LANDING_IPv6:ipsb,FLAG:1,ASN:1,ORG:1,LAN:1,SSID:1,TIMEOUT:5,UPDATE-INTERVAL:-1,ICON:globe.asia.australia,ICON-COLOR:#6699FF
+
+[MITM]
+hostname = %APPEND% net-lsp-x.com
+
+[Script]
+網路資訊請求 = type=http-request,pattern=^https?:\/\/net-lsp-x\.com,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/network-info-tw.js,timeout=120
+網路資訊變化 = type=event,event-name=network-changed,timeout=120,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/network-info-tw.js,argument="TYPE=EVENT&LAN={{{LAN}}}&SSID={{{SSID}}}&FLAG={{{FLAG}}}&DOMESTIC_IPv4={{{DOMESTIC_IPv4}}}&DOMESTIC_IPv6={{{DOMESTIC_IPv6}}}&LANDING_IPv4={{{LANDING_IPv4}}}&LANDING_IPv6={{{LANDING_IPv6}}}&TIMEOUT={{{TIMEOUT}}}&ASN={{{ASN}}}&ORG={{{ORG}}}&EVENT_DELAY=3&EVENT_NOTIFY=0"
+網路資訊面板 = type=generic,timeout=120,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/network-info-tw.js,argument="TYPE=PANEL&icon={{{ICON}}}&icon-color={{{ICON-COLOR}}}&LAN={{{LAN}}}&SSID={{{SSID}}}&FLAG={{{FLAG}}}&DOMESTIC_IPv4={{{DOMESTIC_IPv4}}}&DOMESTIC_IPv6={{{DOMESTIC_IPv6}}}&LANDING_IPv4={{{LANDING_IPv4}}}&LANDING_IPv6={{{LANDING_IPv6}}}&TIMEOUT={{{TIMEOUT}}}&ASN={{{ASN}}}&ORG={{{ORG}}}"
+
+[Panel]
+網路資訊面板 = script-name=網路資訊面板,update-interval={{{UPDATE-INTERVAL}}}
