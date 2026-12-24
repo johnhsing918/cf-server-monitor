@@ -1312,6 +1312,8 @@ function simplifyAddr(addr) {
   if (!addr) return ''
   return addr
     .split(/\n/)
+    // Drop empty-value lines (e.g. "组织: -" when the API returns no org)
+    .filter(i => !/^[^:：]+[:：]\s*(-|—|undefined|null)?\s*$/.test(i.trim()))
     .map(i => Array.from(new Set(i.split(/\ +/))).join(' '))
     .join('\n')
 }
