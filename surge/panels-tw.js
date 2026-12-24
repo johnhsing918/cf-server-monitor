@@ -12,11 +12,11 @@ async function ipInfo(policy){const r=await get('http://ip-api.com/json/?fields=
 function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++}return n.toFixed(2)+' '+u[i]}
 (async()=>{
  try{
-  if(P==='node'||P==='purity'){const d=await ipInfo();const loc=`${flag(d.countryCode)} ${twName(d.country,d.countryCode)}${d.city?' '+(cityMap[d.city]||d.city):''}`;
-   let w={};try{const r=await get('https://ipwho.is/'+(d.query||''));w=JSON.parse(r.data)}catch(e){}
+  if(P==='node'||P==='purity'){const policy=(arg.policy||arg.Proxy||'').trim();const d=await ipInfo(policy||undefined);const loc=`${flag(d.countryCode)} ${twName(d.country,d.countryCode)}${d.city?' '+(cityMap[d.city]||d.city):''}`;
+   let w={};try{const r=await get('https://ipwho.is/'+(d.query||''),policy||undefined);w=JSON.parse(r.data)}catch(e){}
    if(P==='node'){const conn=w.connection||{},tz=w.timezone||{};
     const typeMap={hosting:'機房／託管',business:'企業',education:'教育',government:'政府',mobile:'行動網路',residential:'住宅寬頻',isp:'電信業者'};
-    const lines=[`IPv4：${d.query||w.ip||'未知'}`,`所在地：${loc}${d.regionName&&d.regionName!==d.city?' '+d.regionName:''}${d.zip?' '+d.zip:''}`];
+    const lines=[`檢測節點：${policy||'跟隨規則'}`,`IPv4：${d.query||w.ip||'未知'}`,`所在地：${loc}${d.regionName&&d.regionName!==d.city?' '+d.regionName:''}${d.zip?' '+d.zip:''}`];
     lines.push(`電信業者：${d.isp||conn.isp||'未知'}`);
     const org=d.org||conn.org;if(org&&org!==d.isp)lines.push(`組織：${org}`);
     lines.push(`ASN：${d.as||(conn.asn?'AS'+conn.asn:'未知')}`);

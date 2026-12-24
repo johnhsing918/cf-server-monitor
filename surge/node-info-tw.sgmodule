@@ -1,9 +1,21 @@
 #!name=節點資訊（臺灣繁體）
-#!desc=小考拉臺灣繁體版，臺灣國旗 🇹🇼
-#!category=小考拉面板
+
+#!desc=節點出口詳細資訊：IP、所在地、電信業者、ASN、連線類型、原生 IP 等。請先在參數 Proxy 選擇要檢測的單一節點或策略組，再刷新面板。台灣一律 🇹🇼 青天白日滿地紅。
+
+#!category=小考拉
+
+#!author=Muse for 小考拉
+
+#!arguments=Proxy:DIRECT
+
+#!arguments-desc=Proxy：選擇要檢測的單一節點或策略組（預設 DIRECT 直連）。改完參數後刷新面板即以該節點出口檢測，不影響其他流量路由。
+
 
 [Panel]
-節點資訊 = script-name=節點資訊,update-interval=60
+
+節點資訊 = script-name=節點資訊,update-interval=-1,icon=globe.asia.australia,icon-color=#6699FF
+
 
 [Script]
-節點資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=node
+
+節點資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument="panel=node&policy={{{Proxy}}}",script-update-interval=0
