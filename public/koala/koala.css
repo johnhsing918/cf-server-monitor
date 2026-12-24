@@ -686,3 +686,8 @@ html,body{background:#0b0714!important}
 .kv-chip b{letter-spacing:.14em;font-size:11px;opacity:.72;text-transform:uppercase}
 .kv-ico svg{width:15px;height:15px;fill:none;stroke:#e9b8d4;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 #koala-mascot{display:none!important}
+
+/* v50 splash large widescreen frame, smooth */
+#koala-intro-v37 .kiv-frame{width:min(94vw,880px)!important;height:auto!important;max-height:54vh;aspect-ratio:16/9!important;border-radius:18px!important;border:1px solid rgba(196,181,253,.4)!important;box-shadow:0 24px 80px rgba(0,0,0,.65),0 0 90px rgba(139,92,246,.3)!important;will-change:transform}
+#koala-intro-v37 .kiv-main{object-fit:cover!important}
+#koala-intro-v37 .kiv-petal{display:none!important}
