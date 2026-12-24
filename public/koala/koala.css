@@ -677,3 +677,12 @@ html,body{background-color:#120d1a!important}
 .mikus-background-petal,.kiv-petal,.ksnow,.kmeteor,#koala-sparkles{display:none!important}
 #koala-sky .kstar{opacity:.35}
 html,body{background:#0b0714!important}
+
+/* v49 premium typography */
+#koala-visitor,#koala-globe,#koala-overview,#koala-arena,#koala-story{font-family:"jf open huninn","jf-openhuninn",system-ui,sans-serif!important;letter-spacing:.02em}
+.kv-title,.kg-title{font-weight:800!important;letter-spacing:.06em!important;line-height:1.35}
+.kv-sub{opacity:.78;letter-spacing:.04em;margin-top:6px}
+.kv-chip{backdrop-filter:none!important}
+.kv-chip b{letter-spacing:.14em;font-size:11px;opacity:.72;text-transform:uppercase}
+.kv-ico svg{width:15px;height:15px;fill:none;stroke:#e9b8d4;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#koala-mascot{display:none!important}

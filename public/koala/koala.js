@@ -1,8 +1,9 @@
-// Koala v48 premium minimal
-(function(){if(window.__koalaV48)throw new Error('koala-duplicate');window.__koalaV48=1;
+// Koala v49 premium minimal
+(function(){if(window.__koalaV49)throw new Error('koala-duplicate');window.__koalaV49=1;
+var _MO=window.MutationObserver;window.MutationObserver=function(cb){var t=null;return new _MO(function(m,o){if(t)return;t=setTimeout(function(){t=null;try{cb(m,o)}catch(e){}},350);});};
 var IDS=['koala-visitor','koala-globe','koala-overview','koala-arena','koala-funbar','koala-story','koala-sky','koala-sparkles','koala-top','koala-intro-v37','koala-prepaint'];
 function dedupe(){IDS.forEach(function(id){var all=document.querySelectorAll('#'+id);for(var i=1;i<all.length;i++)all[i].remove();});}
-document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})();
+function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v.parentNode&&v.parentNode.firstElementChild!==v){var a=document.querySelector('.terminal-header,.main-panel,.nav-area,.global-stats');if(a&&a.parentNode===v.parentNode)v.parentNode.insertBefore(v,a);else v.parentNode.insertBefore(v,v.parentNode.firstChild);}}document.addEventListener('DOMContentLoaded',order);[300,1000,2500,5000].forEach(function(ms){setTimeout(order,ms)});})();
 
 // koala-force-dark-v6: pin dark theme, strip light class
 (function(){
@@ -19,7 +20,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
 
 
 // Taiwan flag fix: upstream maps TW -> cn flag; show ROC flag instead.
-(function(){var SRC="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20640%20480%22%3E%3Crect%20width%3D%22640%22%20height%3D%22480%22%20fill%3D%22%23fe0000%22%2F%3E%3Crect%20width%3D%22320%22%20height%3D%22240%22%20fill%3D%22%23000095%22%2F%3E%3Cg%20fill%3D%22%23fff%22%3E%3Cpolygon%20points%3D%22199.6%2C114.4%20238.0%2C120.0%20199.6%2C125.6%22%2F%3E%3Cpolygon%20points%3D%22197.1%2C135.0%20227.5%2C159.0%20191.5%2C144.6%22%2F%3E%3Cpolygon%20points%3D%22184.6%2C151.5%20199.0%2C187.5%20175.0%2C157.1%22%2F%3E%3Cpolygon%20points%3D%22165.6%2C159.6%20160.0%2C198.0%20154.4%2C159.6%22%2F%3E%3Cpolygon%20points%3D%22145.0%2C157.1%20121.0%2C187.5%20135.4%2C151.5%22%2F%3E%3Cpolygon%20points%3D%22128.5%2C144.6%2092.5%2C159.0%20122.9%2C135.0%22%2F%3E%3Cpolygon%20points%3D%22120.4%2C125.6%2082.0%2C120.0%20120.4%2C114.4%22%2F%3E%3Cpolygon%20points%3D%22122.9%2C105.0%2092.5%2C81.0%20128.5%2C95.4%22%2F%3E%3Cpolygon%20points%3D%22135.4%2C88.5%20121.0%2C52.5%20145.0%2C82.9%22%2F%3E%3Cpolygon%20points%3D%22154.4%2C80.4%20160.0%2C42.0%20165.6%2C80.4%22%2F%3E%3Cpolygon%20points%3D%22175.0%2C82.9%20199.0%2C52.5%20184.6%2C88.5%22%2F%3E%3Cpolygon%20points%3D%22191.5%2C95.4%20227.5%2C81.0%20197.1%2C105.0%22%2F%3E%3Ccircle%20cx%3D%22160%22%20cy%3D%22120%22%20r%3D%2236%22%2F%3E%3C%2Fg%3E%3Ccircle%20cx%3D%22160%22%20cy%3D%22120%22%20r%3D%2236%22%20fill%3D%22none%22%20stroke%3D%22%23000095%22%20stroke-width%3D%224%22%2F%3E%3C%2Fsvg%3E";function fix(){document.querySelectorAll('img').forEach(function(img){var alt=(img.getAttribute('alt')||'').toUpperCase();var card=img.closest('.server-card,tr');var txt=card?card.textContent:'';if((alt==='TW'||(alt==='CN'&&txt.includes('台灣')))&&!img.dataset.roc){img.dataset.roc='1';img.src=SRC;img.alt='TW';img.title='台灣';}});}fix();new MutationObserver(fix).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','alt']});setInterval(fix,2000);})();
+(function(){var SRC="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20640%20480%22%3E%3Crect%20width%3D%22640%22%20height%3D%22480%22%20fill%3D%22%23fe0000%22%2F%3E%3Crect%20width%3D%22320%22%20height%3D%22240%22%20fill%3D%22%23000095%22%2F%3E%3Cg%20fill%3D%22%23fff%22%3E%3Cpolygon%20points%3D%22199.6%2C114.4%20238.0%2C120.0%20199.6%2C125.6%22%2F%3E%3Cpolygon%20points%3D%22197.1%2C135.0%20227.5%2C159.0%20191.5%2C144.6%22%2F%3E%3Cpolygon%20points%3D%22184.6%2C151.5%20199.0%2C187.5%20175.0%2C157.1%22%2F%3E%3Cpolygon%20points%3D%22165.6%2C159.6%20160.0%2C198.0%20154.4%2C159.6%22%2F%3E%3Cpolygon%20points%3D%22145.0%2C157.1%20121.0%2C187.5%20135.4%2C151.5%22%2F%3E%3Cpolygon%20points%3D%22128.5%2C144.6%2092.5%2C159.0%20122.9%2C135.0%22%2F%3E%3Cpolygon%20points%3D%22120.4%2C125.6%2082.0%2C120.0%20120.4%2C114.4%22%2F%3E%3Cpolygon%20points%3D%22122.9%2C105.0%2092.5%2C81.0%20128.5%2C95.4%22%2F%3E%3Cpolygon%20points%3D%22135.4%2C88.5%20121.0%2C52.5%20145.0%2C82.9%22%2F%3E%3Cpolygon%20points%3D%22154.4%2C80.4%20160.0%2C42.0%20165.6%2C80.4%22%2F%3E%3Cpolygon%20points%3D%22175.0%2C82.9%20199.0%2C52.5%20184.6%2C88.5%22%2F%3E%3Cpolygon%20points%3D%22191.5%2C95.4%20227.5%2C81.0%20197.1%2C105.0%22%2F%3E%3Ccircle%20cx%3D%22160%22%20cy%3D%22120%22%20r%3D%2236%22%2F%3E%3C%2Fg%3E%3Ccircle%20cx%3D%22160%22%20cy%3D%22120%22%20r%3D%2236%22%20fill%3D%22none%22%20stroke%3D%22%23000095%22%20stroke-width%3D%224%22%2F%3E%3C%2Fsvg%3E";function fix(){document.querySelectorAll('img').forEach(function(img){var alt=(img.getAttribute('alt')||'').toUpperCase();var card=img.closest('.server-card,tr');var txt=card?card.textContent:'';if((alt==='TW'||(alt==='CN'&&txt.includes('台灣')))&&!img.dataset.roc){img.dataset.roc='1';img.src=SRC;img.alt='TW';img.title='台灣';}});}fix();new MutationObserver(fix).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','alt']});setInterval(fix,15000);})();
 // Hunan city-level latency (TCP 443) injected into each server card.
 // Data: cf-route-updater /city-ping, reported by each VPS every 2 min.
 (function () {
@@ -85,7 +86,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
     MY:'馬來西亞',TH:'泰國',VN:'越南',PH:'菲律賓',ID:'印尼',AU:'澳洲',NZ:'紐西蘭',
     IN:'印度',RU:'俄羅斯',CH:'瑞士',SE:'瑞典',ES:'西班牙',IT:'義大利',BR:'巴西'};
   function flag(cc){
-    if(!cc||cc.length!==2)return'🌍';
+    if(!cc||cc.length!==2)return'';
     return String.fromCodePoint(0x1F1E6+cc.charCodeAt(0)-65,0x1F1E6+cc.charCodeAt(1)-65);
   }
   function greeting(){
@@ -172,11 +173,11 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
       var force=function(){try{draw(_cv,performance.now());}catch(e){}};
       addEventListener('pageshow',force);addEventListener('resize',force);
       document.addEventListener('visibilitychange',force);
-      setInterval(function(){var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight)force();},1500);}
+      setInterval(function(){var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight)force();},4000);}
     if(el.parentNode)return;
     var anchor=document.querySelector('.main-panel')||
       document.querySelector('.terminal-header')||document.querySelector('.nav-area');
-    if(anchor&&anchor.parentNode){anchor.parentNode.insertBefore(el,anchor.nextSibling);return;}
+    if(anchor&&anchor.parentNode){anchor.parentNode.insertBefore(el,anchor);return;}
     var stats=document.querySelector('.global-stats')||document.querySelector('.mikus-global-stats');
     if(stats&&stats.parentNode){stats.parentNode.insertBefore(el,stats);return;}
     var app=document.getElementById('app')||document.body;
@@ -529,7 +530,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
     var fest=festival();
     if(fest&&fest.snow){
       for(var k=0;k<12;k++){
-        var sn=el('span','ksnow',Math.random()<.3?'❄':'•');
+        var sn=el('span','ksnow',Math.random()<.3?'':'•');
         sn.style.cssText='left:'+(Math.random()*100)+'%;font-size:'+
           (9+Math.random()*13).toFixed(0)+'px;--d:'+(8+Math.random()*8).toFixed(1)+
           's;--x:'+((Math.random()*90-45).toFixed(0))+'px;animation-delay:-'+
@@ -560,7 +561,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
     try{
       if('mediaSession' in navigator){
         navigator.mediaSession.metadata=new MediaMetadata({
-          title:'《不是我的》',artist:'小考拉🐨 VPS 探針',album:'小考拉 BGM',
+          title:'《不是我的》',artist:'小考拉VPS 探針',album:'小考拉 BGM',
           artwork:[{src:COVER,sizes:'512x512',type:'image/png'}]});
         navigator.mediaSession.setActionHandler('play',function(){store('koala-bgm','on');tryPlayBgm();});
         navigator.mediaSession.setActionHandler('pause',function(){if(bgm)bgm.pause();store('koala-bgm','off');bgmLabel();});
@@ -697,7 +698,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
       add('，到'+best.carrier+'只要 ');add(best.ms+'ms',true);add('，眨個眼就到了。');}
     add('本月一共搬運了 ');add(fmtGB(traffic),true);
     add(' 流量，三台累計已運行 ');add(upDays+' 天',true);
-    add('。線路穩穩的，小考拉放心 🐨');
+    add('。線路穩穩的，小考拉放心 ');
   }
   // Replace useless 剩餘價值 ¥0.00 cell with real cumulative uptime
   // (sum of boot_time ages from /api/servers; never fabricated).
@@ -706,7 +707,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
     var card=document.querySelector('.mikus-global-stats');
     if(card&&!card.querySelector('#koala-stats-anim')){
       var vd=document.createElement('video');vd.id='koala-stats-anim';
-      vd.src='/koala/intro.mp4';vd.poster='/koala/intro-poster.jpg';vd.preload='metadata';
+      vd.src='https://cf-route-updater.john-box01.workers.dev/stats-anim.mp4';vd.preload='metadata';
       vd.autoplay=true;vd.muted=true;vd.loop=true;vd.playsInline=true;
       vd.preload='auto';vd.setAttribute('muted','');
       vd.setAttribute('playsinline','');vd.setAttribute('aria-hidden','true');
@@ -734,7 +735,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
   }
 
   // Footer credit: upstream "Powered by CF-Server-Monitor" (link to
-  // GitHub) -> "Powered by 小考拉領域🐨", link neutralized. Guarded:
+  // GitHub) -> "Powered by 小考拉領域", link neutralized. Guarded:
   // only mutates while the old text/href is present, so the
   // MutationObserver cannot loop; Vue re-renders get re-fixed.
   function polishFooter(){
@@ -755,7 +756,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
       var t;
       while((t=walker.nextNode())){
         if(t.nodeValue.indexOf('CF-Server-Monitor')!==-1)
-          t.nodeValue=t.nodeValue.replace(/CF-Server-Monitor/g,'小考拉領域🐨');
+          t.nodeValue=t.nodeValue.replace(/CF-Server-Monitor/g,'小考拉領域');
       }
       n.setAttribute('data-koala-footer','1');
     });
@@ -772,13 +773,13 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
       .catch(function(){}).then(function(){loading=false;});
   }
   // mascot
-  var LINES=['🐨 嗨！我是小考拉，點我幹嘛呀','🌸 今天線路也穩穩的',
-    '🏆 台灣那台到湖南最快哦','🎵 BGM 是《不是我的》哦','🎨 主題可以換五種顏色',
-    '平安夜快樂！','📖 下面有今日數據故事','💖 謝謝你來看我的探針',
-    '🚀 美國、韓國、台灣三台都在跑','😴 夜深了也要注意休息哦'];
+  var LINES=['嗨！我是小考拉，點我幹嘛呀','今天線路也穩穩的',
+    '台灣那台到湖南最快哦','BGM 是《不是我的》哦','主題可以換五種顏色',
+    '平安夜快樂！','下面有今日數據故事','✦ 謝謝你來看我的探針',
+    '美國、韓國、台灣三台都在跑','夜深了也要注意休息哦'];
   function buildMascot(){
     if(document.getElementById('koala-mascot'))return;
-    var m=el('div',null,'🐨');m.id='koala-mascot';m.title='點我';
+    var m=el('div',null,'');m.id='koala-mascot';m.title='點我';
     var bubble=el('div');bubble.id='koala-bubble';
     var idx=0,timer=null;
     m.addEventListener('click',function(ev){
@@ -787,7 +788,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
       clearTimeout(timer);
       timer=setTimeout(function(){bubble.classList.remove('kb-show');},3200);
       for(var i=0;i<6;i++){
-        var h=el('span','ks-heart',['💖','✨','🌸','⭐'][i%4]);
+        var h=el('span','ks-heart',['✦','','','✦'][i%4]);
         h.style.left=(ev.clientX-8)+'px';h.style.top=(ev.clientY-8)+'px';
         h.style.setProperty('--x',((Math.random()*90-45).toFixed(0))+'px');
         document.body.appendChild(h);
@@ -1142,7 +1143,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
       var force=function(){try{draw(_cv,performance.now());}catch(e){}};
       addEventListener('pageshow',force);addEventListener('resize',force);
       document.addEventListener('visibilitychange',force);
-      setInterval(function(){var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight)force();},1500);}
+      setInterval(function(){var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight)force();},4000);}
     if(el.parentNode)return;
     var visitor=document.getElementById('koala-visitor');
     if(visitor&&visitor.parentNode){
@@ -1151,7 +1152,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
     var anchor=document.querySelector('.main-panel')||
       document.querySelector('.terminal-header');
     if(anchor&&anchor.parentNode){
-      anchor.parentNode.insertBefore(el,anchor.nextSibling);return;
+      anchor.parentNode.insertBefore(el,anchor);return;
     }
     var app=document.getElementById('app')||document.body;
     if(app)app.insertBefore(el,app.firstChild);
@@ -1326,8 +1327,8 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
         if(others.length)
           add(others.map(function(r){return r.name+' '+r.w+' 冠';}).join('、')+'。');
         else add('其餘機器這輪沒拿到冠軍。');
-        add('在湖南日常用，優先選冠軍最多的那台就對了 🐨');
-      }else add('數據還在路上，等下一輪上報再算 🐨');
+        add('在湖南日常用，優先選冠軍最多的那台就對了 ');
+      }else add('數據還在路上，等下一輪上報再算 ');
     }
     strip.textContent='';
     servers.forEach(function(s){
@@ -1427,8 +1428,8 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
   ['小考拉 BGM','Koala BGM','小考拉 BGM'],
   ['小考拉','Koala','小考拉'],
   ['領域','Domain','領域'],
-  ['小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測','🐨 Koala VPS Monitor · Hunan carrier latency updates every 20s · route labels measured by each VPS every 6h','🐨 小考拉 VPS 監視 · 湖南3キャリア遅延は20秒ごとに更新 · 回線ラベルは各VPSが6時間ごとに実測'],
-  ['🎄 平安夜快樂！雪花飄飄，三台機器陪你過節 🐨','🎄 Merry Christmas Eve! Snow is falling, three servers keep you company 🐨','🎄 クリスマスイブおめでとう！雪が舞い、3台のサーバーが一緒にお祝い 🐨'],
+  ['小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測','Koala VPS Monitor · Hunan carrier latency updates every 20s · route labels measured by each VPS every 6h','小考拉 VPS 監視 · 湖南3キャリア遅延は20秒ごとに更新 · 回線ラベルは各VPSが6時間ごとに実測'],
+  ['平安夜快樂！雪花飄飄，三台機器陪你過節 ','Merry Christmas Eve! Snow is falling, three servers keep you company ','クリスマスイブおめでとう！雪が舞い、3台のサーバーが一緒にお祝い '],
   ['延遲越低越快 · 每行標出最快一台 · 每 20 秒更新','Lower latency is faster · fastest marked per row · updates every 20s','遅延が低いほど速い · 各行の最速を表示 · 20秒ごとに更新'],
   ['弧線從湖南出發流向三台 VPS · 圖例是即時湖南電信延遲 · 可以拖動旋轉地球','Arcs flow from Hunan to the three VPS · legend shows live Hunan Telecom latency · drag to spin','弧は湖南から3台のVPSへ · 凡例は湖南電信のリアルタイム遅延 · ドラッグで回転'],
   ['🎆 跨年夜！倒數迎接新的一年','🎆 New Year Eve! Counting down to a new year','🎆 大晦日！新年へのカウントダウン'],
@@ -1437,24 +1438,24 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
   ['線路擂台 · 湖南用哪台最快','Route Arena · Fastest to Hunan','回線アリーナ · 湖南へ最速はどれ'],
   ['即時總覽 · 誰最快','Live Overview · Who is fastest','リアルタイム概要 · 最速はどれ'],
   ['三維地球 · 線路一覽','3D Globe · Routes','3D地球 · 回線一覧'],
-  ['Powered by 小考拉領域🐨','Powered by Koala Domain 🐨','Powered by 小考拉領域🐨'],
-  ['小考拉🐨 VPS 探針','Koala 🐨 VPS Monitor','小考拉🐨 VPS 監視'],
+  ['Powered by 小考拉領域','Powered by Koala Domain ','Powered by 小考拉領域'],
+  ['小考拉VPS 探針','Koala VPS Monitor','小考拉VPS 監視'],
   ['小考拉 VPS 探針載入中…','Loading Koala VPS Monitor…','小考拉 VPS 監視 読み込み中…'],
   ['，歡迎來到小考拉的 VPS 探針',', welcome to Koala VPS Monitor','、小考拉 VPS 監視へようこそ'],
   ['，很高興見到你',', nice to meet you','、お会いできて嬉しいです'],
-  ['🐨 嗨！我是小考拉，點我幹嘛呀','🐨 Hi! I am Koala, why poke me','🐨 やあ！小考拉だよ、なんでつつくの'],
-  ['💖 謝謝你來看我的探針','💖 Thanks for visiting my monitor','💖 監視を見に来てくれてありがとう'],
-  ['🏆 台灣那台到湖南最快哦','🏆 Taiwan is fastest to Hunan','🏆 台湾が湖南へ最速だよ'],
-  ['🚀 美國、韓國、台灣三台都在跑','🚀 USA, Korea and Taiwan all running','🚀 アメリカ・韓国・台湾、3台とも稼働中'],
-  ['🎨 主題可以換五種顏色','🎨 Five theme colors to play with','🎨 テーマは5色から選べるよ'],
-  ['📖 下面有今日數據故事','📖 Today data story below','📖 下に今日のデータストーリー'],
-  ['🎵 BGM 是《不是我的》哦','🎵 BGM is “Not Mine”','🎵 BGMは《不是我的》だよ'],
-  ['🌸 今天線路也穩穩的','🌸 Routes are stable today','🌸 今日も回線は安定'],
-  ['😴 夜深了也要注意休息哦','😴 It is late, get some rest','😴 夜更かし注意、休んでね'],
+  ['嗨！我是小考拉，點我幹嘛呀','Hi! I am Koala, why poke me','やあ！小考拉だよ、なんでつつくの'],
+  ['✦ 謝謝你來看我的探針','✦ Thanks for visiting my monitor','✦ 監視を見に来てくれてありがとう'],
+  ['台灣那台到湖南最快哦','Taiwan is fastest to Hunan','台湾が湖南へ最速だよ'],
+  ['美國、韓國、台灣三台都在跑','USA, Korea and Taiwan all running','アメリカ・韓国・台湾、3台とも稼働中'],
+  ['主題可以換五種顏色','Five theme colors to play with','テーマは5色から選べるよ'],
+  ['下面有今日數據故事','Today data story below','下に今日のデータストーリー'],
+  ['BGM 是《不是我的》哦','BGM is “Not Mine”','BGMは《不是我的》だよ'],
+  ['今天線路也穩穩的','Routes are stable today','今日も回線は安定'],
+  ['夜深了也要注意休息哦','It is late, get some rest','夜更かし注意、休んでね'],
   ['冬天到了，注意保暖','Winter is here, stay warm','冬だよ、暖かくしてね'],
   ['平安夜快樂！','Merry Christmas Eve!','クリスマスイブおめでとう！'],
   ['🎃 萬聖節快樂','🎃 Happy Halloween','🎃 ハッピーハロウィン'],
-  ['💖 情人節快樂','💖 Happy Valentine Day','💖 ハッピーバレンタイン'],
+  ['✦ 情人節快樂','✦ Happy Valentine Day','✦ ハッピーバレンタイン'],
   ['正在讀三台機器的故事…','Reading the story of three servers…','3台のサーバーの物語を読み込み中…'],
   ['三台小機器今天有 ','The three little servers: ','3台の小さなサーバー、今日は '],
   [' 台在線',' online',' 台オンライン'],
@@ -1462,11 +1463,11 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
   ['，眨個眼就到了。',', there in a blink.','、瞬きの間に到着。'],
   ['本月一共搬運了 ','Moved this month: ','今月運んだ量：'],
   [' 流量，三台累計已運行 ',' total, three servers up for ','、3台合計稼働 '],
-  ['。線路穩穩的，小考拉放心 🐨','. Routes stable, Koala is relieved 🐨','。回線安定、小考拉も安心 🐨'],
+  ['。線路穩穩的，小考拉放心 ','. Routes stable, Koala is relieved ','。回線安定、小考拉も安心 '],
   ['只要 ','Just ','あと '],
-  ['數據還在路上，等下一輪上報再算 🐨','Data on its way, calculating next round 🐨','データ到着待ち、次回計算します 🐨'],
+  ['數據還在路上，等下一輪上報再算 ','Data on its way, calculating next round ','データ到着待ち、次回計算します '],
   ['其餘機器這輪沒拿到冠軍。','Others won no route this round.','他のサーバーは今回優勝なし。'],
-  ['在湖南日常用，優先選冠軍最多的那台就對了 🐨','For daily use in Hunan, pick the one with most wins 🐨','湖南での日常利用は優勝最多の1台がおすすめ 🐨'],
+  ['在湖南日常用，優先選冠軍最多的那台就對了 ','For daily use in Hunan, pick the one with most wins ','湖南での日常利用は優勝最多の1台がおすすめ '],
   ['，全場最快是它到',', fastest overall to ',', 全体最速は '],
   [' 條線路冠軍',' carrier routes',' 回線で優勝'],
   [' 拿下 ',' wins ',' が '],
@@ -1533,12 +1534,12 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
   ['良好','Good','良好'],
   ['注意','Warning','注意'],
   ['離線','Offline','オフライン'],
-  ['BGM 播放中','🎵 BGM playing','🎵 BGM再生中'],
+  ['BGM 播放中','BGM playing','BGM再生中'],
   ['BGM 已關','🔇 BGM off','🔇 BGMオフ'],
   ['玩一玩','Play','遊ぶ'],
-  ['特效','✨ Effects','✨ エフェクト'],
+  ['特效','Effects','エフェクト'],
   ['圓體','🔤 Round font','🔤 丸文字'],
-  ['🌸 櫻花','🌸 Sakura','🌸 桜'],
+  ['櫻花','Sakura','桜'],
   ['💜 薰衣草','💜 Lavender','💜 ラベンダー'],
   ['🌊 海洋','🌊 Ocean','🌊 オーシャン'],
   ['🍃 薄荷','🍃 Mint','🍃 ミント'],
@@ -1800,7 +1801,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
     box.setAttribute('aria-label',T.tap);
     function mkVideo(cls){
       var el=document.createElement('video');el.className=cls;
-      el.src='/koala/intro.mp4';el.poster='/koala/intro-poster.jpg';
+      el.src='https://cf-route-updater.john-box01.workers.dev/stats-anim.mp4';
       el.muted=true;el.loop=true;el.playsInline=true;
       el.setAttribute('muted','');el.setAttribute('playsinline','');
       el.setAttribute('webkit-playsinline','');el.setAttribute('aria-hidden','true');
@@ -1810,7 +1811,7 @@ document.addEventListener('DOMContentLoaded',dedupe);setInterval(dedupe,800);})(
     }
     var bgv=null;
     var frame=document.createElement('div');frame.className='kiv-frame';
-    var poster=document.createElement('img');poster.src='/koala/intro-poster.jpg';poster.alt='';poster.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:cover';
+    var poster=document.createElement('img');poster.src='https://cf-route-updater.john-box01.workers.dev/stats-poster.jpg';poster.onerror=function(){poster.remove()};poster.alt='';poster.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:cover';
     frame.appendChild(poster);
     var v=mkVideo('kiv-main');v.style.opacity='0';v.style.transition='opacity .35s ease';
     v.addEventListener('canplay',function(){v.style.opacity='1';},{once:true});
