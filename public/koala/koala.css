@@ -627,3 +627,7 @@ animation:kiv-orbit 14s linear infinite}
 #koala-intro-v37 .kiv-petal,.ksnow{animation-duration:14s!important}
 .server-card,.stat-card{box-shadow:0 4px 16px rgba(0,0,0,.35)!important}
 }
+
+/* v45 globe visibility + intro poster fallback */
+#koala-globe canvas{background:radial-gradient(circle at 50% 45%,rgba(14,90,140,.55),rgba(4,20,40,.25) 62%,transparent 78%)}
+#koala-intro-v37 .kiv-frame{background:#1a1030 url('https://cf-route-updater.john-box01.workers.dev/stats-poster.jpg') center/cover no-repeat}
