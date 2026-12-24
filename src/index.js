@@ -191,6 +191,21 @@ export default {
     const method = request.method;
     const path = url.pathname;
 
+    // Koala fork: assets uploaded via API may carry octet-stream MIME;
+    // rewrite JS/CSS types so browsers execute them.
+    if (method === 'GET' && env.ASSETS && /^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)) {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (assetRes.ok) {
+        const headers = new Headers(assetRes.headers);
+        if (path.endsWith('.js')) headers.set('Content-Type', 'application/javascript;charset=UTF-8');
+        else if (path.endsWith('.css')) headers.set('Content-Type', 'text/css;charset=UTF-8');
+        else if (path.endsWith('.json')) headers.set('Content-Type', 'application/json;charset=UTF-8');
+        else if (path.endsWith('.svg')) headers.set('Content-Type', 'image/svg+xml');
+        headers.delete('X-Content-Type-Options');
+        return new Response(assetRes.body, { status: assetRes.status, headers });
+      }
+    }
+
     const corsAllowedOrigins = getCorsAllowedOrigins(env);
     
     if (!env.API_SECRET || env.API_SECRET.length === 0) {
