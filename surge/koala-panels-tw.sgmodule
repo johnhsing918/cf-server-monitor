@@ -1,14 +1,9 @@
 #!name=小考拉面板（臺灣繁體）
-#!desc=小考拉臺灣繁體面板集：網路資訊、純淨度、網速、天氣等（串流解鎖、節點資訊已拆為獨立模組）。台灣一律 🇹🇼 青天白日滿地紅。
+#!desc=小考拉臺灣繁體面板集：網速、天氣等（探針、代理策略、節點資訊、純淨度、串流解鎖已拆為獨立模組）。台灣一律 🇹🇼 青天白日滿地紅。
 #!category=小考拉
 #!author=Muse for 小考拉
 
-[MITM]
-hostname = %APPEND% net-lsp-x.com
-
 [Panel]
-網路資訊面板 = script-name=網路資訊面板,update-interval=-1,icon=globe.asia.australia,icon-color=#6699FF
-節點IP純淨度 = script-name=節點IP純淨度,update-interval=300,icon=checkmark.seal.fill,icon-color=#0A84FF
 網速測試 = script-name=網速測試,update-interval=-1,icon=tortoise,icon-color=#30D158
 今日天氣 = script-name=今日天氣,update-interval=1800,icon=sun.max.fill,icon-color=#FFC400
 網路介面資訊 = script-name=網路介面資訊,update-interval=1,icon=wifi.router,icon-color=#6699FF
@@ -20,10 +15,6 @@ Surge Pro = script-name=Surge Pro,update-interval=60,icon=paperplane.circle,icon
 DNS清除 = script-name=DNS清除,update-interval=600,icon=cube,icon-color=#AFE59A
 
 [Script]
-網路資訊請求 = type=http-request,pattern=^https?:\/\/net-lsp-x\.com,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/network-info-tw.js,timeout=120,script-update-interval=0
-網路資訊變化 = type=event,event-name=network-changed,timeout=120,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/network-info-tw.js,argument="TYPE=EVENT&LAN=1&SSID=1&FLAG=1&DOMESTIC_IPv4=spcn&DOMESTIC_IPv6=ddnspod&LANDING_IPv4=ipapi&LANDING_IPv6=ipsb&TIMEOUT=5&ASN=1&ORG=1&EVENT_DELAY=3&EVENT_NOTIFY=0",script-update-interval=0
-網路資訊面板 = type=generic,timeout=120,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/network-info-tw.js,argument="TYPE=PANEL&icon=globe.asia.australia&icon-color=#6699FF&LAN=1&SSID=1&FLAG=1&DOMESTIC_IPv4=spcn&DOMESTIC_IPv6=ddnspod&LANDING_IPv4=ipapi&LANDING_IPv6=ipsb&TIMEOUT=5&ASN=1&ORG=1",script-update-interval=0
-節點IP純淨度 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=purity,script-update-interval=0
 網速測試 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=speed,script-update-interval=0
 今日天氣 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=weather,script-update-interval=0
 網路介面資訊 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/panels-tw.js,argument=panel=interface,script-update-interval=0
