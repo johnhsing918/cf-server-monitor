@@ -94,10 +94,16 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
     const rs=await Promise.all(list.map(async s=>{let r=await get(s[1],policy||undefined);if(s[3]==='bili'&&r.e)r=await get(s[1],policy||undefined);return `${s[0]}：${judge(r,s[2],s[3])}`}));
     out.push(...rs);}
    return done('串流媒體解鎖檢測',out.join('\n'),'play.tv.fill','#FF2D55');}
-  if(P==='weather'){const r=await get('https://api.open-meteo.com/v1/forecast?latitude=24.99&longitude=121.30&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=Asia%2FTaipei');
+  if(P==='weather'){const city=(arg.city||arg.City||'桃園').trim()||'桃園';
+   const known={'桃園':[24.99,121.30],'臺北':[25.03,121.56],'台北':[25.03,121.56],'新北':[25.01,121.46],'臺中':[24.14,120.68],'台中':[24.14,120.68],'臺南':[22.99,120.21],'台南':[22.99,120.21],'高雄':[22.62,120.31],'長沙':[28.23,112.94],'长沙':[28.23,112.94],'衡陽':[26.90,112.57],'衡阳':[26.90,112.57],'株洲':[27.83,113.13],'湘潭':[27.83,112.94],'岳陽':[29.37,113.13],'岳阳':[29.37,113.13],'常德':[29.03,111.70],'益陽':[28.55,112.36],'益阳':[28.55,112.36],'婁底':[27.70,112.00],'娄底':[27.70,112.00],'郴州':[25.77,113.02],'永州':[26.42,111.61],'懷化':[27.57,110.00],'怀化':[27.57,110.00],'邵陽':[27.24,111.47],'邵阳':[27.24,111.47],'張家界':[29.12,110.48],'张家界':[29.12,110.48]};
+   let lat,lon;
+   if(known[city]){[lat,lon]=known[city]}
+   else{try{const g=await get('https://geocoding-api.open-meteo.com/v1/search?name='+encodeURIComponent(city)+'&count=1&language=zh&format=json');const gr=JSON.parse(g.data).results;if(gr&&gr[0]){lat=gr[0].latitude;lon=gr[0].longitude}}catch(e){}}
+   if(lat==null||lon==null)return done('今日天氣',`📍 城市：${city}\n⚠️ 找不到這個城市，請檢查模組參數 City（例：桃園、長沙）`,'sun.max.fill','#FFC400');
+   const r=await get(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto`);
    const d=JSON.parse(r.data),c=d.current,dy=d.daily;const wm={0:'晴',1:'大致晴朗',2:'多雲',3:'陰',45:'霧',48:'霧凇',51:'毛毛雨',53:'毛毛雨',55:'毛毛雨',56:'凍毛毛雨',57:'凍毛毛雨',61:'小雨',63:'中雨',65:'大雨',66:'凍雨',67:'凍雨',71:'小雪',73:'中雪',75:'大雪',77:'雪粒',80:'陣雨',81:'陣雨',82:'強陣雨',85:'陣雪',86:'強陣雪',95:'雷雨',96:'雷雨伴冰雹',99:'強雷雨伴冰雹'};
    const dirs=['北風','東北風','東風','東南風','南風','西南風','西風','西北風'];const dir=dirs[Math.round(c.wind_direction_10m/45)%8];
-   return done('今日天氣',`📍 城市：桃園\n🕰 更新時間：${c.time.slice(11,16)}\n🌦 天氣：${wm[c.weather_code]||'未知'}\n🌡 溫度：低溫 ${Math.round(dy.temperature_2m_min[0])}°C 高溫 ${Math.round(dy.temperature_2m_max[0])}°C\n💧 濕度：${c.relative_humidity_2m}%\n🪁 風向：${dir}\n🌪 風力：${c.wind_speed_10m} km/h\n🌅 日出時間：${dy.sunrise[0].slice(11,16)}\n🌇 日落時間：${dy.sunset[0].slice(11,16)}\n🏷 小提示：不要被陰雲遮擋住好心情`,'sun.max.fill','#FFC400');}
+   return done('今日天氣',`📍 城市：${city}\n🕰 更新時間：${c.time.slice(11,16)}\n🌦 天氣：${wm[c.weather_code]||'未知'}\n🌡 溫度：低溫 ${Math.round(dy.temperature_2m_min[0])}°C 高溫 ${Math.round(dy.temperature_2m_max[0])}°C\n💧 濕度：${c.relative_humidity_2m}%\n🪁 風向：${dir}\n🌪 風力：${c.wind_speed_10m} km/h\n🌅 日出時間：${dy.sunrise[0].slice(11,16)}\n🌇 日落時間：${dy.sunset[0].slice(11,16)}\n🏷 小提示：不要被陰雲遮擋住好心情`,'sun.max.fill','#FFC400');}
   if(P==='interface'){const t=await api('GET','/v1/traffic');const it=t.interface||{};const names={lo0:'迴環網路',en0:'Wi-Fi／乙太網路',pdp_ip0:'行動網路'};
    const lines=Object.keys(it).map(k=>{const x=it[k];return `${names[k]||k}：\n流量：↑ ${fmt(x.out)} ↓ ${fmt(x.in)}\n速度：↑ ${fmt(x.outCurrentSpeed)}/s ↓ ${fmt(x.inCurrentSpeed)}/s\n最大速度：↑ ${fmt(x.outMaxSpeed)}/s ↓ ${fmt(x.inMaxSpeed)}/s`});
    return done('網路介面資訊',lines.join('\n\n')||'無資料','wifi.router','#6699FF');}
