@@ -70,7 +70,7 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
      ['ChatGPT','https://chatgpt.com/'],['Google Gemini','https://gemini.google.com/'],
      ['Claude','https://console.anthropic.com/'],['Steam','https://store.steampowered.com/']]],
     ['💬 論壇',[
-     ['Reddit','https://www.reddit.com/'],['Dcard','https://www.dcard.tw/','Dcard']]],
+     ['Reddit','https://www.reddit.com/'],['Dcard','https://www.dcard.tw/','','dcard']]],
     ['🇹🇼 台灣',[
      ['巴哈姆特動畫瘋','https://ani.gamer.com.tw/','動畫瘋'],
      ['KKTV','https://www.kktv.me/'],['LiTV','https://www.litv.tv/'],
@@ -79,15 +79,15 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
      ['CatchPlay+','https://www.catchplay.com/tw'],['HBO Max','https://www.max.com/tw/zh'],
      ['Bilibili 台灣限定','https://api.bilibili.com/pgc/player/web/playurl?avid=50762638&cid=100279344&qn=0&type=&otype=json&ep_id=268176&fourk=1&fnver=0&fnval=16&module=bangumi','','bili'],
      ['SonyLiv','https://apiv2.sonyliv.com/']]]];
-   const judge=(r,kw,type)=>{if(r.e||!r.status)return'⚠️ 逾時';
+   const ok='✅ 已解鎖（'+cc+'）';const judge=(r,kw,type)=>{if(r.e||!r.status)return'⚠️ 逾時';
     // Bilibili 台灣限定：官方播放 API，code 0=可播，-10403=地區限制（頁面 HTML 內建文案會誤判，不可用）
-    if(type==='bili'){const m=(r.data||'').match(/"code"\s*:\s*(-?\d+)/);if(!m)return'⚠️ 待確認';return m[1]==='0'?'✅ 已解鎖':'❌ 未解鎖'}
+    if(type==='bili'){const m=(r.data||'').match(/"code"\s*:\s*(-?\d+)/);if(!m)return'⚠️ 待確認';return m[1]==='0'?ok:'❌ 未解鎖'}
     // iQIYI 海外：首頁 200 且有站名即解鎖（宣傳文案含「地區限制」字樣，通用關鍵字會誤判）
-    if(type==='iq'){if(r.status>=200&&r.status<400&&/iQIYI|愛奇藝/i.test(r.data||''))return'✅ 已解鎖';if(r.status===403||r.status===451)return'❌ 未解鎖';return'⚠️ '+r.status}
+    if(type==='iq'){if(r.status>=200&&r.status<400&&/iQIYI|愛奇藝/i.test(r.data||''))return ok;if(r.status===403||r.status===451)return'❌ 未解鎖';return'⚠️ '+r.status}
     if(/not available in your (country|region)|unavailable in your|app-unavailable|geoblocked/i.test(r.data||''))return'❌ 未解鎖';
-    if(/just a moment|attention required|cf-chl|人機驗證/i.test(r.data||''))return'⚠️ 人機驗證';
+    if(/just a moment|attention required|cf-chl|人機驗證|需要確認您的連線是安全的/i.test(r.data||''))return'⚠️ 人機驗證';
     if(r.status===403||r.status===451)return'❌ 未解鎖';
-    if(r.status>=200&&r.status<400){if(kw&&r.data&&r.data.indexOf(kw)<0)return'⚠️ 待確認';return'✅ 已解鎖'}
+    if(r.status>=200&&r.status<400){if(kw&&r.data&&r.data.indexOf(kw)<0)return'⚠️ 待確認';return ok}
     return'⚠️ '+r.status};
    const out=[`檢測節點：${policy||'跟隨規則'}`,`出口地區：${flag(cc)} ${cc==='TW'?'台灣':cc}${d.query?'（'+d.query+'）':''}`];
    for(const [grp,list] of svc){out.push('— '+grp+' —');
