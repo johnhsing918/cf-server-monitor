@@ -1,0 +1,10 @@
+#!name=Muse 狀態（臺灣繁體）
+#!desc=Muse 守望面板：VPS 在線狀態、下一個 Emby 保號倒數、每週 Fork 更新檢查。數據來自 koala.xiaokaola.cv 探針。台灣一律 🇹🇼 青天白日滿地紅。
+#!category=小考拉
+#!author=Muse for 小考拉
+
+[Panel]
+Muse 狀態 = script-name=Muse 狀態,update-interval=300,icon=sparkles,icon-color=#F472B6
+
+[Script]
+Muse 狀態 = type=generic,timeout=30,script-path=https://raw.githubusercontent.com/johnhsing918/CF-Server-Monitor/main/surge/muse-status.js,script-update-interval=0
