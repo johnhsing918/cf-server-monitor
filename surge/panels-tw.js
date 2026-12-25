@@ -70,7 +70,7 @@ function fmt(n){n=+n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&
      ['ChatGPT','https://chatgpt.com/'],['Google Gemini','https://gemini.google.com/'],
      ['Claude','https://console.anthropic.com/'],['Steam','https://store.steampowered.com/']]],
     ['💬 論壇',[
-     ['Reddit','https://www.reddit.com/'],['Dcard','https://www.dcard.tw/','','dcard']]],
+     ['Reddit','https://www.reddit.com/'],['Dcard','https://www.dcard.tw/robots.txt','dcard.tw']]],
     ['🇹🇼 台灣',[
      ['巴哈姆特動畫瘋','https://ani.gamer.com.tw/','動畫瘋'],
      ['KKTV','https://www.kktv.me/'],['LiTV','https://www.litv.tv/'],
