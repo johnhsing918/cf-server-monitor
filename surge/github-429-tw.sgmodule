@@ -1,0 +1,10 @@
+#!name=GitHub 429 解除限制（臺灣繁體）
+#!desc=小考拉臺灣繁體版。GitHub 對帶中文語言頭的 raw/gist 請求會回 429 限流，導致 Surge 模組更新失敗；本模組把這兩個 GitHub 官方域名的 Accept-Language 改為 en-us 繞過限流。MITM 僅新增 raw.githubusercontent.com 與 gist.githubusercontent.com 兩個官方域名。
+#!category=小考拉
+#!author=Muse for 小考拉
+
+[Header Rewrite]
+http-request ^https?://(raw|gist)\.githubusercontent\.com/ header-replace Accept-Language en-us
+
+[MITM]
+hostname = %APPEND% raw.githubusercontent.com, gist.githubusercontent.com
