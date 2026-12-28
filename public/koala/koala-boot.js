@@ -24,5 +24,4 @@
   }
 }catch(e){}})();
 
-// v56 splash watchdog: never stuck on refresh
-(function(){function kill(){var a=document.getElementById('koala-intro-v37');if(a)a.remove();var b=document.getElementById('koala-prepaint');if(b)b.remove();if(document.body)document.body.classList.remove('kiv-lock');}setTimeout(kill,5000);addEventListener('pointerdown',function(){setTimeout(kill,50);},{once:true});})();
+// v59: splash loops until user taps; no auto-dismiss watchdog

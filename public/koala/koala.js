@@ -547,8 +547,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   }
   function ensureBgm(){
     if(bgm)return bgm;
-    bgm=new Audio(API+'/bgm.m4a');
-    bgm.loop=true;bgm.volume=0.5;bgm.preload='auto';
+    bgm=new Audio(API+'/bgm.m4a?v=2');
+    bgm.loop=true;bgm.volume=0.8;bgm.preload='auto';
     bgm.addEventListener('play',bgmLabel);
     bgm.addEventListener('pause',bgmLabel);
     try{
@@ -1787,7 +1787,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     box.setAttribute('aria-label',T.tap);
     function mkVideo(cls){
       var el=document.createElement('video');el.className=cls;
-      el.src='/koala/splash-1080p60.mp4?v=58';
+      el.src='/koala/splash-1080p60.mp4?v=59';
       el.muted=true;el.loop=true;el.playsInline=true;
       el.setAttribute('muted','');el.setAttribute('playsinline','');
       el.setAttribute('webkit-playsinline','');el.setAttribute('aria-hidden','true');
@@ -1863,7 +1863,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var done=false;
     function dismiss(){
       if(done)return;done=true;
-      clearTimeout(autoT);
       document.removeEventListener('keydown',onKey,true);
       box.classList.add('kiv-hide');
       document.body.classList.remove('kiv-lock');
@@ -1874,7 +1873,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     // BGM first-interaction handler (skipped if user set koala-bgm=off)
     box.addEventListener('click',dismiss);box.addEventListener('pointerdown',dismiss);
     document.addEventListener('keydown',onKey,true);
-    var autoT=setTimeout(dismiss,3500);
+    // v59: no auto-enter timer; splash video loops until user taps
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',build);
   else build();
