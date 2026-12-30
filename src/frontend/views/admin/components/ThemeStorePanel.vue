@@ -108,7 +108,6 @@
       <div class="theme-grid">
         <div v-if="!themeSearch" class="theme-card" :class="{ active: isMikusThemeActive }">
           <div class="theme-cover-wrap theme-cover-wrap-mikus">
-            <img src="/mikus/loli.gif" alt="Mikus" class="theme-cover theme-cover-mikus" />
             <span v-if="isMikusThemeActive" class="theme-active-badge">● {{ trans.themeStoreInUse }}</span>
           </div>
           <div class="theme-info">
@@ -353,7 +352,7 @@ const getCommitId = (value) => {
 // 不再展示冗长的完整 URL。
 const currentThemeInfo = computed(() => {
   if (isMikusThemeActive.value) {
-    return { name: 'Mikus', cover: '/mikus/loli.gif', builtin: true, commit: '', githubUrl: '' }
+    return { name: 'Mikus', cover: '', builtin: true, commit: '', githubUrl: '' }
   }
 
   const themeUrl = String(props.currentThemeUrl || '').trim()
@@ -1340,11 +1339,6 @@ watch(
 
 .theme-cover-wrap-mikus {
   background: linear-gradient(135deg, rgba(255, 183, 197, 0.18), rgba(77, 166, 255, 0.12));
-}
-
-.theme-cover-mikus {
-  object-fit: contain;
-  padding: 14px;
 }
 
 .theme-info {
