@@ -146,18 +146,51 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   new MutationObserver(render).observe(document.documentElement, { childList: true, subtree: true });
 })();
 
-// Streaming unlock per server card (v62 pills): measured on each VPS by
+// Streaming unlock per server card (v63 RegionRestrictionCheck style):
+// Multination + per-country section auto-detected on each VPS by
 // cf-city-ping.py (cached 6h), reported via cf-route-updater.
+// Logic adapted from lmc999/RegionRestrictionCheck.
 (function () {
   var API = 'https://cf-route-updater.john-box01.workers.dev/stream-unlock';
-  var SERVICES = [
-    ['bahamut', '巴哈姆特動畫瘋'],
-    ['netflix', 'Netflix'],
-    ['disney', 'Disney+'],
-    ['youtube', 'YouTube Premium'],
-    ['chatgpt', 'ChatGPT']
-  ];
+  var LABELS = {
+    dazn:'Dazn', disney:'Disney+', netflix:'Netflix', youtube:'YouTube Premium',
+    primevideo:'Amazon Prime Video', tvbanywhere:'TVBAnywhere+', spotify:'Spotify',
+    onetrust:'OneTrust 地區', iqiyi:'iQiyi 海外地區', bing:'Bing 地區',
+    apple:'Apple 地區', youtube_cdn:'YouTube CDN', netflix_cdn:'Netflix CDN',
+    chatgpt:'ChatGPT', gemini:'Google Gemini', claude:'Claude',
+    wikipedia:'Wikipedia 可編輯', googleplay:'Google Play',
+    google_captcha:'Google 搜尋驗證', steam:'Steam 貨幣', reddit:'Reddit',
+    sdggge:'SD 鋼彈 G 世代', bahamut:'巴哈姆特動畫瘋',
+    kktv:'KKTV', litv:'LiTV', myvideo:'MyVideo', '4gtv':'4GTV.TV',
+    linetv:'LineTV.TW', hami:'Hami Video', catchplay:'CatchPlay+',
+    hbomax:'HBO Max', sonyliv:'SonyLiv', bilibili_tw:'Bilibili 台灣限定',
+    wavve:'Wavve', tving:'Tving', watcha:'WATCHA', coupang:'Coupang Play',
+    spotv:'SPOTV NOW', navertv:'Naver TV', afreeca:'Afreeca TV', kbs:'KBS',
+    paramount:'Paramount+', discovery:'Discovery+', acorn:'Acorn TV',
+    britbox:'BritBox', nbatv:'NBA TV', tlcgo:'TLC GO', shudder:'Shudder',
+    fubo:'Fubo TV', tubi:'Tubi TV', pluto:'Pluto TV', kocowa:'KOCOWA',
+    amcplus:'AMC+', fox:'FOX', hulu:'Hulu', nfl:'NFL+', espn:'ESPN+',
+    mgmplus:'MGM+', starz:'Starz', philo:'Philo', fxnow:'FXNOW',
+    crackle:'Crackle', cwtv:'CW TV', aetv:'A&E TV', nbctv:'NBC TV',
+    sling:'Sling TV', encoretvb:'encoreTVB', peacock:'Peacock TV',
+    popcornflix:'Popcornflix', crunchyroll:'Crunchyroll',
+    directv:'DirecTV Stream', metaai:'Meta AI'
+  };
+  var GROUP_LABELS = { multination:'🌐 多國 Multination', tw:'🇹🇼 台灣 Taiwan',
+    kr:'🇰🇷 韓國 Korea', us:'🇺🇸 北美 · 美國 North America' };
   var data = null;
+  function pill(key, v) {
+    v = v || {};
+    var badge, cls;
+    if (v.status === 'unlocked') { badge = '✓ ' + (v.region || 'Yes'); cls = 'ok'; }
+    else if (v.status === 'info') { badge = v.region || '—'; cls = 'info'; }
+    else if (v.status === 'risky') { badge = (v.region || '') + ' Risky'; cls = 'unk'; }
+    else if (v.status === 'blocked') { badge = '✗ No'; cls = 'no'; }
+    else { badge = 'Failed'; cls = 'unk'; }
+    return '<span class="stream-pill ' + cls + '"><span class="stream-name">' +
+      (LABELS[key] || key) + '</span><span class="stream-badge">' + badge +
+      '</span></span>';
+  }
   function render() {
     if (!data) return;
     document.querySelectorAll('.server-card').forEach(function (card) {
@@ -172,18 +205,18 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         box.style.cssText = 'margin:10px 14px 14px;padding:11px 12px 12px;border-radius:14px;background:rgba(0,0,0,.28);border:1px solid rgba(249,168,212,.16)';
         card.appendChild(box);
       }
-      var svc = data[name].services || {};
-      var pills = SERVICES.map(function (pair) {
-        var v = svc[pair[0]] || {};
-        var badge, cls;
-        if (v.status === 'unlocked') { badge = '✓ ' + (v.region || '已解鎖'); cls = 'ok'; }
-        else if (v.status === 'blocked') { badge = '✗ 地區限制'; cls = 'no'; }
-        else { badge = '？ 未知'; cls = 'unk'; }
-        return '<span class="stream-pill ' + cls + '"><span class="stream-name">' + pair[1] + '</span>' +
-          '<span class="stream-badge">' + badge + '</span></span>';
-      }).join('');
-      var html = '<div class="stream-title">🎬 串流解鎖</div>' +
-        '<div class="stream-pills">' + pills + '</div>';
+      var entry = data[name], svc = entry.services || {};
+      var groups = entry.groups || {};
+      if (!Object.keys(groups).length) {
+        groups = { multination: ['bahamut','netflix','disney','youtube','chatgpt'] };
+      }
+      var html = '<div class="stream-title">🎬 串流解鎖</div>';
+      Object.keys(groups).forEach(function (g) {
+        html += '<div class="stream-group">' + (GROUP_LABELS[g] || g) + '</div>' +
+          '<div class="stream-pills">' +
+          groups[g].map(function (k) { return pill(k, svc[k]); }).join('') +
+          '</div>';
+      });
       if (box.innerHTML !== html) box.innerHTML = html;
     });
   }
