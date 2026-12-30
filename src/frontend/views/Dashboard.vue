@@ -156,7 +156,7 @@
       <div v-else>
         <div v-for="group in groupedServers" :key="group.name" class="group-section">
           <div class="group-header" :data-group="group.name">
-            <span class="prompt-sign">#</span> {{ group.name }} <span class="group-count">[{{ group.servers.length }}]</span>
+            <span aria-hidden="true">🐨</span> {{ group.name }} 節點 <span class="group-count">· {{ group.servers.length }} 台</span>
           </div>
           <div class="servers-grid">
             <component

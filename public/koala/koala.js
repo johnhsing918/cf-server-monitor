@@ -1,4 +1,4 @@
-// Koala v61: Hunan Telecom latency source fix.
+// Koala v62: Hunan Telecom latency source fix (scalar + history series + WS).
 // The native agent measures ping_ct by TCP connect to a Hunan CT node,
 // but CT delays SYN-ACK/echo replies to some sources by ~250ms
 // (Taiwan showed 277ms while real RTT to Changsha backbone is ~28ms).
@@ -9,7 +9,31 @@
 (function(){
   if(window.__koalaCtFix)return;window.__koalaCtFix=1;
   var CITY='https://cf-route-updater.john-box01.workers.dev/city-ping';
-  var cityCache=null,cityAt=0;
+  var cityCache=null,cityAt=0,idName={};
+  function ctMs(name){var e=cityCache&&cityCache[name];if(!e||!e.nodes)return null;var n=e.nodes.find(function(x){return x.key==='changsha-ct';});return n&&typeof n.ms==='number'?n.ms:null;}
+  // Live WebSocket samples carry the delayed scalar ping_ct and would
+  // overwrite the corrected value; rewrite them on the way in.
+  var OrigWS=window.WebSocket;
+  if(OrigWS&&!window.__koalaWsFix){window.__koalaWsFix=1;
+    window.WebSocket=function(url,protocols){var ws=protocols?new OrigWS(url,protocols):new OrigWS(url);
+      var origAdd=ws.addEventListener.bind(ws);
+      ws.addEventListener=function(type,fn,opts){
+        if(type!=='message'||typeof fn!=='function')return origAdd(type,fn,opts);
+        return origAdd(type,function(ev){
+          try{var msg=JSON.parse(ev.data);
+            if(msg&&msg.type==='batchUpdate'&&Array.isArray(msg.updates)){
+              var changed=false;
+              msg.updates.forEach(function(u){var ms=ctMs(idName[u.serverId]);if(ms==null)return;
+                (u.samples||[]).forEach(function(smp){var d=smp&&(smp.data||smp.payload||smp.metrics);
+                  if(d&&typeof d.ping_ct==='number'&&d.ping_ct>ms+80){d.ping_ct=ms;changed=true;}});});
+              if(changed)ev=new MessageEvent('message',{data:JSON.stringify(msg)});
+            }}catch(e){}
+          fn(ev);
+        },opts);};
+      return ws;};
+    window.WebSocket.prototype=OrigWS.prototype;
+    ['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function(k){window.WebSocket[k]=OrigWS[k];});
+  }
   function loadCity(){
     if(cityCache&&Date.now()-cityAt<60000)return Promise.resolve(cityCache);
     return fetch(CITY).then(function(r){return r.json();}).then(function(j){
@@ -32,6 +56,16 @@
           if(!entry||!entry.nodes)return;
           var ct=entry.nodes.find(function(n){return n.key==='changsha-ct';});
           if(ct&&typeof ct.ms==='number'){
+            if(s.id)idName[s.id]=s.name;
+            // Native card latestPing reads the ping history series, not the
+            // scalar, so correct the series too: CT adds a near-constant
+            // ~250ms delay, subtract the observed delta to keep the shape.
+            var delta=(typeof s.ping_ct==='number')?s.ping_ct-ct.ms:0;
+            if(delta>80&&Array.isArray(s.ping)){
+              s.ping.forEach(function(p){
+                if(p&&typeof p.ct==='number'&&p.ct>ct.ms+80)p.ct=Math.max(1,Math.round(p.ct-delta));
+              });
+            }
             s.ping_ct=ct.ms;
             if(typeof ct.loss==='number')s.loss_ct=ct.loss;
           }
@@ -87,13 +121,13 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       if (!box) {
         box = document.createElement('div');
         box.className = 'city-ping-box';
-        box.style.cssText = 'margin:10px 14px 14px;padding:10px 12px;border-radius:12px;background:rgba(0,0,0,.28);font-size:12px;line-height:1.9';
+        box.style.cssText = 'margin:10px 14px 14px;padding:11px 12px 12px;border-radius:14px;background:rgba(0,0,0,.28);border:1px solid rgba(249,168,212,.16)';
         card.appendChild(box);
       }
       var rows = data[name].nodes.map(function (n) {
         var val = n.ms === null ? 'Timeout' : n.ms + 'ms';
         var loss = (typeof n.loss === 'number') ? ' <span style="color:' + (n.loss > 0 ? '#f87171' : '#4ade80') + '">丟包 ' + n.loss + '%</span>' : '';
-        return '<div style="display:flex;justify-content:space-between;gap:8px">' +
+        return '<div style="display:flex;justify-content:space-between;gap:6px;white-space:nowrap;font-size:11.5px">' +
           '<span style="opacity:.85">' + n.name + '</span>' +
           '<span style="color:' + color(n.ms) + ';font-variant-numeric:tabular-nums">' + val + loss + '</span></div>';
       }).join('');
@@ -112,7 +146,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   new MutationObserver(render).observe(document.documentElement, { childList: true, subtree: true });
 })();
 
-// Streaming unlock per server card (v61): measured on each VPS by
+// Streaming unlock per server card (v62 pills): measured on each VPS by
 // cf-city-ping.py (cached 6h), reported via cf-route-updater.
 (function () {
   var API = 'https://cf-route-updater.john-box01.workers.dev/stream-unlock';
@@ -135,22 +169,21 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       if (!box) {
         box = document.createElement('div');
         box.className = 'stream-unlock-box';
-        box.style.cssText = 'margin:10px 14px 14px;padding:10px 12px;border-radius:12px;background:rgba(0,0,0,.28);font-size:12px;line-height:1.9';
+        box.style.cssText = 'margin:10px 14px 14px;padding:11px 12px 12px;border-radius:14px;background:rgba(0,0,0,.28);border:1px solid rgba(249,168,212,.16)';
         card.appendChild(box);
       }
       var svc = data[name].services || {};
-      var rows = SERVICES.map(function (pair) {
+      var pills = SERVICES.map(function (pair) {
         var v = svc[pair[0]] || {};
-        var label, color;
-        if (v.status === 'unlocked') { label = '✓ 已解鎖' + (v.region ? ' · ' + v.region : ''); color = '#4ade80'; }
-        else if (v.status === 'blocked') { label = '✗ 地區限制'; color = '#f87171'; }
-        else { label = '？ 未知'; color = '#fde68a'; }
-        return '<div style="display:flex;justify-content:space-between;gap:8px">' +
-          '<span style="opacity:.85">' + pair[1] + '</span>' +
-          '<span style="color:' + color + '">' + label + '</span></div>';
+        var badge, cls;
+        if (v.status === 'unlocked') { badge = '✓ ' + (v.region || '已解鎖'); cls = 'ok'; }
+        else if (v.status === 'blocked') { badge = '✗ 地區限制'; cls = 'no'; }
+        else { badge = '？ 未知'; cls = 'unk'; }
+        return '<span class="stream-pill ' + cls + '"><span class="stream-name">' + pair[1] + '</span>' +
+          '<span class="stream-badge">' + badge + '</span></span>';
       }).join('');
-      var html = '<div style="font-weight:600;margin-bottom:4px;color:#f9a8d4">串流解鎖</div>' +
-        '<div style="display:grid;grid-template-columns:1fr 1fr;column-gap:18px">' + rows + '</div>';
+      var html = '<div class="stream-title">🎬 串流解鎖</div>' +
+        '<div class="stream-pills">' + pills + '</div>';
       if (box.innerHTML !== html) box.innerHTML = html;
     });
   }
@@ -1486,9 +1519,11 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       else card.appendChild(c);
     });
     document.querySelectorAll('.server-card').forEach(function(card){
-      if(card.querySelector(':scope > .ko-bw'))return;
+      if(card.querySelector('.ko-bw'))return;
       var n=nameOf(card);if(!n)return;
-      card.insertBefore(chip(n),card.firstChild);
+      var badges=card.querySelector('.card-badges');
+      if(badges)badges.insertBefore(chip(n),badges.firstChild);
+      else{var head=card.querySelector('.server-card-header');if(head)head.appendChild(chip(n));}
     });
   }
   function start(){
@@ -1596,6 +1631,11 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   ['桃園','Taoyuan','桃園'],
   ['湖南','Hunan','湖南'],
   ['帶寬','Bandwidth','帯域幅'],
+  ['節點','Nodes','ノード'],
+  ['台','servers','台'],
+  ['串流解鎖','Streaming Unlock','ストリーミング解除'],
+  ['巴哈姆特動畫瘋','Bahamut Anime','巴哈姆特動畫瘋'],
+  ['地區限制','Region locked','地域制限'],
   ['端口規格','Port spec','ポート仕様'],
   ['實測','measured','実測'],
   ['下行','down','下り'],
