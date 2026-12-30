@@ -10,7 +10,7 @@
   if(window.__koalaCtFix)return;window.__koalaCtFix=1;
   var CITY='https://cf-route-updater.john-box01.workers.dev/city-ping';
   var cityCache=null,cityAt=0,idName={};
-  function ctMs(name){if(name!=='台灣')return null;var e=cityCache&&cityCache[name];if(!e||!e.nodes)return null;var n=e.nodes.find(function(x){return x.key==='changsha-ct';});return n&&typeof n.ms==='number'?n.ms:null;}
+  function ctMs(name){if(name!=='台灣')return null;if(Date.now()-cityAt>600000)return null;var e=cityCache&&cityCache[name];if(!e||!e.nodes)return null;var n=e.nodes.find(function(x){return x.key==='changsha-ct';});return n&&typeof n.ms==='number'?n.ms:null;}
   // Live WebSocket samples carry the delayed scalar ping_ct and would
   // overwrite the corrected value; rewrite them on the way in.
   var OrigWS=window.WebSocket;
@@ -36,7 +36,7 @@
   }
   function loadCity(){
     if(cityCache&&Date.now()-cityAt<60000)return Promise.resolve(cityCache);
-    return fetch(CITY).then(function(r){return r.json();}).then(function(j){
+    return Promise.race([fetch(CITY),new Promise(function(_,rej){setTimeout(rej,4000);})]).then(function(r){return r.json();}).then(function(j){
       if(j&&j.ok){cityCache=j.servers;cityAt=Date.now();}
       return cityCache;
     }).catch(function(){return cityCache;});
@@ -55,6 +55,7 @@
           if(s.name!=='台灣')return; // v64: CT delay correction only for Taiwan source; US/KR native TCP is real
           var entry=city[s.name];
           if(!entry||!entry.nodes)return;
+          if(entry.updated_at&&Date.now()-Date.parse(entry.updated_at)>600000)return;
           var ct=entry.nodes.find(function(n){return n.key==='changsha-ct';});
           if(ct&&typeof ct.ms==='number'){
             if(s.id)idName[s.id]=s.name;
@@ -79,7 +80,7 @@
 })();
 // Koala v49 premium minimal
 (function(){if(window.__koalaV49)return;window.__koalaV49=1;
-var _MO=window.MutationObserver;window.MutationObserver=function(cb){var t=null,last=null;return new _MO(function(m,o){last=[m,o];if(t)return;t=setTimeout(function(){t=null;var a=last;last=null;try{cb(a[0],a[1])}catch(e){}},400);});};
+var _MO=window.MutationObserver;window.MutationObserver=function(cb){var t=null,q=[];return new _MO(function(m,o){q.push([m,o]);if(t)return;t=setTimeout(function(){t=null;var a=q;q=[];a.forEach(function(x){try{cb(x[0],x[1])}catch(e){}});},400);});};
 var IDS=['koala-visitor','koala-globe','koala-overview','koala-arena','koala-funbar','koala-story','koala-sky','koala-sparkles','koala-top','koala-intro-v37','koala-prepaint'];
 function dedupe(){IDS.forEach(function(id){var all=document.querySelectorAll('#'+id);for(var i=1;i<all.length;i++)all[i].remove();});}
 function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v.parentNode&&v.parentNode.firstElementChild!==v){var a=document.querySelector('.terminal-header,.main-panel,.nav-area,.global-stats');if(a&&a.parentNode===v.parentNode)v.parentNode.insertBefore(v,a);else v.parentNode.insertBefore(v,v.parentNode.firstChild);}}document.addEventListener('DOMContentLoaded',order);[300,1000,2500,5000].forEach(function(ms){setTimeout(order,ms)});})();
@@ -111,12 +112,19 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     if (ms < 150) return '#fde68a';
     return '#f9a8d4';
   }
+
+  function matchName(card,data){
+    var head=card.querySelector('.server-name,.host-name,.server-card-header,.card-title');
+    var ht=head?head.textContent:'';
+    var names=Object.keys(data).sort(function(a,b){return b.length-a.length;});
+    for(var i=0;i<names.length;i++){if(ht.indexOf(names[i])!==-1)return names[i];}
+    for(var j=0;j<names.length;j++){if(card.textContent.indexOf(names[j])!==-1)return names[j];}
+    return null;
+  }
   function render() {
     if (!data) return;
     document.querySelectorAll('.server-card').forEach(function (card) {
-      var name = Object.keys(data).find(function (n) {
-        return card.textContent.indexOf(n) !== -1;
-      });
+      var name = matchName(card,data);
       if (!name) return;
       var box = card.querySelector('.city-ping-box');
       if (!box) {
@@ -126,14 +134,17 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         card.appendChild(box);
       }
       var rows = data[name].nodes.map(function (n) {
+        var carrier = n.name.indexOf('電信') !== -1 ? 'ct' : (n.name.indexOf('聯通') !== -1 ? 'cu' : 'cm');
         var val = n.ms === null ? 'Timeout' : n.ms + 'ms';
-        var loss = (typeof n.loss === 'number') ? ' <span style="color:' + (n.loss > 0 ? '#f87171' : '#4ade80') + '">丟包 ' + n.loss + '%</span>' : '';
-        return '<div style="display:flex;justify-content:space-between;gap:6px;white-space:nowrap;font-size:11.5px">' +
-          '<span style="opacity:.85">' + n.name + '</span>' +
-          '<span style="color:' + color(n.ms) + ';font-variant-numeric:tabular-nums">' + val + loss + '</span></div>';
+        var pct = n.ms === null ? 100 : Math.max(8, Math.min(100, n.ms / 2));
+        var loss = (typeof n.loss === 'number') ? '<span class="city-loss' + (n.loss > 0 ? ' bad' : '') + '">丟包 ' + n.loss + '%</span>' : '';
+        return '<div class="city-chip ' + carrier + '">' +
+          '<span class="city-dot"></span><span class="city-name">' + n.name + '</span>' +
+          '<span class="city-val"><b>' + val + '</b>' + loss + '</span>' +
+          '<span class="city-bar"><i style="width:' + pct + '%"></i></span></div>';
       }).join('');
-      var html = '<div style="font-weight:600;margin-bottom:4px;color:#f9a8d4">湖南市級 · TCP443</div>' +
-        '<div style="display:grid;grid-template-columns:1fr 1fr;column-gap:18px">' + rows + '</div>';
+      var html = '<div class="city-title">湖南市級 · TCP443</div>' +
+        '<div class="city-grid">' + rows + '</div>';
       if (box.innerHTML !== html) box.innerHTML = html;
     });
   }
@@ -177,9 +188,9 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     popcornflix:'Popcornflix', crunchyroll:'Crunchyroll',
     directv:'DirecTV Stream', metaai:'Meta AI'
   };
-  // v65: refined line SVG icons in glowing circles (Fig2 style), no cheap emoji
+  // v66: film-strip icon (option C), refined line SVG icons in glowing circles (Fig2 style), no cheap emoji
   var SICONS = {
-    play:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.2v5.6L15 12z"/>',
+    film:'<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9.5 3v18M14.5 3v18M6 7.5h3.5M6 12h3.5M6 16.5h3.5M14.5 7.5H18M14.5 12H18M14.5 16.5H18"/><path d="M10.8 10.2v3.6l3-1.8z"/>',
     globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/>',
     pin:'<path d="M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/>'
   };
@@ -204,12 +215,19 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       (LABELS[key] || key) + '</span><span class="stream-badge">' + badge +
       '</span></span>';
   }
+
+  function matchName(card,data){
+    var head=card.querySelector('.server-name,.host-name,.server-card-header,.card-title');
+    var ht=head?head.textContent:'';
+    var names=Object.keys(data).sort(function(a,b){return b.length-a.length;});
+    for(var i=0;i<names.length;i++){if(ht.indexOf(names[i])!==-1)return names[i];}
+    for(var j=0;j<names.length;j++){if(card.textContent.indexOf(names[j])!==-1)return names[j];}
+    return null;
+  }
   function render() {
     if (!data) return;
     document.querySelectorAll('.server-card').forEach(function (card) {
-      var name = Object.keys(data).find(function (n) {
-        return card.textContent.indexOf(n) !== -1;
-      });
+      var name = matchName(card,data);
       if (!name) return;
       var box = card.querySelector('.stream-unlock-box');
       if (!box) {
@@ -223,7 +241,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       if (!Object.keys(groups).length) {
         groups = { multination: ['bahamut','netflix','disney','youtube','chatgpt'] };
       }
-      var html = '<div class="stream-title">' + sico('play','pink') + '<span>串流解鎖</span></div>';
+      var html = '<div class="stream-title">' + sico('film','pink') + '<span>串流解鎖</span></div>';
       Object.keys(groups).forEach(function (g) {
         html += '<div class="stream-group">' + (GROUP_LABELS[g] || g) + '</div>' +
           '<div class="stream-pills">' +
@@ -529,8 +547,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       return v.length?Math.min.apply(null,v):null;
     };
     var fastest=null,fastVal=Infinity;
-    servers.forEach(function(s){var b=bestOf(s);
-      if(b!=null&&b<fastVal){fastVal=b;fastest=s.name;}});
+    servers.forEach(function(s){var b=bestOf(s);var on=s.last_updated&&(Date.now()-s.last_updated<180000);
+      if(on&&b!=null&&b<fastVal){fastVal=b;fastest=s.name;}});
     grid.textContent='';
     servers.forEach(function(s){
       var color=ACCENT[s.name]||'#f472b6';
@@ -1301,7 +1319,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         if(!d||!d.servers)return;
         d.servers.forEach(function(s){
           var b=chipEls[s.name];
-          if(b)b.textContent=' · 電信 '+(typeof s.ping_ct==='number'?s.ping_ct+'ms':'—');
+          var on=s.last_updated&&(Date.now()-s.last_updated<180000);if(b)b.textContent=' · 電信 '+(on&&typeof s.ping_ct==='number'?s.ping_ct+'ms':'—');
         });
       }).catch(function(){});
   }
@@ -1431,7 +1449,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var wins={},bestOverall=null;
     CARRIERS.forEach(function(c){
       var vals=servers.map(function(s){
-        return typeof s[c.key]==='number'?s[c.key]:null;
+        var on=s.last_updated&&(Date.now()-s.last_updated<180000);
+        return on&&typeof s[c.key]==='number'?s[c.key]:null;
       });
       var present=vals.filter(function(v){return v!=null;}).sort(function(a,b){return a-b;});
       var best=present.length?present[0]:null;
@@ -1439,12 +1458,12 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       var tr=document.createElement('tr');
       tr.appendChild(el('td','ka-carrier',c.label));
       servers.forEach(function(s,i){
-        var v=vals[i];
-        var cls='ka-cell'+((v!=null&&v===best)?' ka-win':'');
+        var v=typeof s[c.key]==='number'?s[c.key]:null; var winV=vals[i];
+        var cls='ka-cell'+((winV!=null&&winV===best)?' ka-win':'');
         var td=el('td',cls);
         if(v!=null)td.style.background=heat(v);
         else td.style.background='rgba(16,11,26,.62)';
-        if(v!=null&&v===best)td.appendChild(document.createTextNode('✦ '));
+        if(winV!=null&&winV===best)td.appendChild(document.createTextNode('✦ '));
         td.appendChild(el('span','ka-ms',v!=null?String(v):'—'));
         td.appendChild(el('small',null,' ms'));
         var loss=s[c.loss];
@@ -1457,7 +1476,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         fill.style.width=(v!=null?Math.max(4,Math.min(100,v/2.6)):0)+'%';
         bar.appendChild(fill);td.appendChild(bar);
         tr.appendChild(td);
-        if(v!=null&&v===best){
+        if(winV!=null&&winV===best){
           wins[s.name]=(wins[s.name]||0)+1;
           if(!bestOverall||v<bestOverall.ms)bestOverall={name:s.name,ms:v,carrier:c.short};
           var chip=el('span','ka-chip');
@@ -1485,7 +1504,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         add(ranked[0].name,true);
         add(' 拿下 '+ranked[0].w+'/'+CARRIERS.length+' 條線路冠軍');
         if(bestOverall){
-          add('，全場最快是它到'+bestOverall.carrier+'的 ');
+          add('，全場最快是'+bestOverall.name+'到'+bestOverall.carrier+'的 ');
           add(bestOverall.ms+'ms',true);
         }
         add('。');

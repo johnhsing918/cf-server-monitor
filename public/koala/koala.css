@@ -838,3 +838,25 @@ background:radial-gradient(circle at 35% 30%,rgba(251,191,36,.20),rgba(251,191,3
 box-shadow:0 0 10px rgba(245,158,11,.45),0 0 24px rgba(245,158,11,.20),inset 0 0 8px rgba(251,191,36,.16)}
 #koala-lang-menu .head{display:flex;align-items:center}
 #koala-lang-pill .globe{display:inline-flex}
+
+/* v66: city chips option A - glowing capsule + latency bar + carrier dot (CT green/CU cyan/CM violet) */
+.city-title{font-weight:800;margin-bottom:8px;color:#fbcfe8;letter-spacing:.05em;
+text-shadow:0 0 6px rgba(249,168,212,.95),0 0 18px rgba(244,114,182,.65),0 0 42px rgba(219,39,119,.45)}
+.city-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px 10px}
+@media(max-width:480px){.city-grid{grid-template-columns:1fr 1fr;gap:6px}}
+.city-chip{--cc:#4ade80;position:relative;display:flex;align-items:center;gap:6px;white-space:nowrap;
+padding:6px 10px 9px;border-radius:999px;font-size:11.5px;overflow:hidden;
+background:linear-gradient(160deg,rgba(38,28,58,.65),rgba(20,16,38,.75));
+border:1px solid color-mix(in srgb,var(--cc) 55%,transparent);
+box-shadow:0 0 10px color-mix(in srgb,var(--cc) 28%,transparent),inset 0 1px 0 rgba(255,255,255,.08)}
+.city-chip.cu{--cc:#67e8f9}.city-chip.cm{--cc:#c4b5fd}
+.city-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--cc);
+box-shadow:0 0 8px var(--cc),0 0 16px color-mix(in srgb,var(--cc) 60%,transparent)}
+.city-name{color:#f3e8f3;font-weight:600}
+.city-val{margin-left:auto;text-align:right;line-height:1.15;font-variant-numeric:tabular-nums}
+.city-val b{color:var(--cc);font-size:12.5px;text-shadow:0 0 8px color-mix(in srgb,var(--cc) 70%,transparent)}
+.city-loss{display:block;font-size:9.5px;color:#4ade80}
+.city-loss.bad{color:#f87171}
+.city-bar{position:absolute;left:12px;right:12px;bottom:4px;height:3px;border-radius:99px;background:rgba(255,255,255,.10)}
+.city-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--cc),color-mix(in srgb,var(--cc) 45%,#fff));
+box-shadow:0 0 8px var(--cc)}
