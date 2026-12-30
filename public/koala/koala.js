@@ -1,4 +1,4 @@
-// Koala v62: Hunan Telecom latency source fix (scalar + history series + WS).
+// Koala v64: Hunan Telecom latency source fix (Taiwan only) (scalar + history series + WS).
 // The native agent measures ping_ct by TCP connect to a Hunan CT node,
 // but CT delays SYN-ACK/echo replies to some sources by ~250ms
 // (Taiwan showed 277ms while real RTT to Changsha backbone is ~28ms).
@@ -10,7 +10,7 @@
   if(window.__koalaCtFix)return;window.__koalaCtFix=1;
   var CITY='https://cf-route-updater.john-box01.workers.dev/city-ping';
   var cityCache=null,cityAt=0,idName={};
-  function ctMs(name){var e=cityCache&&cityCache[name];if(!e||!e.nodes)return null;var n=e.nodes.find(function(x){return x.key==='changsha-ct';});return n&&typeof n.ms==='number'?n.ms:null;}
+  function ctMs(name){if(name!=='台灣')return null;var e=cityCache&&cityCache[name];if(!e||!e.nodes)return null;var n=e.nodes.find(function(x){return x.key==='changsha-ct';});return n&&typeof n.ms==='number'?n.ms:null;}
   // Live WebSocket samples carry the delayed scalar ping_ct and would
   // overwrite the corrected value; rewrite them on the way in.
   var OrigWS=window.WebSocket;
@@ -52,6 +52,7 @@
       return resp.clone().json().then(function(data){
         if(!data||!data.servers)return resp;
         data.servers.forEach(function(s){
+          if(s.name!=='台灣')return; // v64: CT delay correction only for Taiwan source; US/KR native TCP is real
           var entry=city[s.name];
           if(!entry||!entry.nodes)return;
           var ct=entry.nodes.find(function(n){return n.key==='changsha-ct';});
