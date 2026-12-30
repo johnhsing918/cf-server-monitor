@@ -4794,14 +4794,6 @@ body.light.mikus-theme .modal-overlay {
     color: var(--mikus-text);
 }
 
-.mikus-startup-gif,
-.mikus-loading-gif {
-    width: 180px;
-    height: 180px;
-    object-fit: contain;
-    border-radius: 8px;
-}
-
 .mikus-startup-brand,
 .mikus-loading-brand {
     display: flex;
@@ -4816,15 +4808,6 @@ body.light.mikus-theme .modal-overlay {
 .mikus-loading-brand span {
     max-width: min(70vw, 360px);
     overflow-wrap: anywhere;
-}
-
-.mikus-startup-logo,
-.mikus-loading-logo {
-    width: 40px;
-    height: 40px;
-    border-radius: 8px;
-    object-fit: contain;
-    animation: mikus-logo-breath 2s ease-in-out infinite;
 }
 
 .mikus-startup-progress,
@@ -4916,10 +4899,6 @@ body.mikus-theme .mikus-stats-mascot-img {
     animation: mikus-bounce 2s ease-in-out infinite;
 }
 
-@keyframes mikus-logo-breath {
-    0%, 100% { transform: scale(1); }
-    50% { transform: scale(1.08); }
-}
 
 @keyframes mikus-progress {
     0% { transform: translateX(-110%); }
@@ -5513,21 +5492,9 @@ body.mikus-theme .mikus-stats-mascot-img {
         min-height: 0;
     }
 
-    .mikus-startup-gif,
-    .mikus-loading-gif {
-        width: 120px;
-        height: 120px;
-    }
-
     .mikus-startup-brand,
     .mikus-loading-brand {
         font-size: 18px;
-    }
-
-    .mikus-startup-logo,
-    .mikus-loading-logo {
-        width: 32px;
-        height: 32px;
     }
 
     .mikus-loading-state {

@@ -5,9 +5,7 @@
     <div v-if="isLoading" class="loading-state" :class="{ 'mikus-loading-state': isMikusTheme }">
       <template v-if="isMikusTheme">
         <div class="mikus-loading-inner">
-          <img class="mikus-loading-gif" :src="mikusAsset('loli.gif')" alt="Loading">
           <div class="mikus-loading-brand">
-            <img class="mikus-loading-logo" :src="mikusAsset('miku.png')" alt="">
             <span>{{ sysConfig.site_title || 'CF Server Monitor' }}</span>
           </div>
           <div class="mikus-loading-progress" aria-hidden="true">
