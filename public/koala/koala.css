@@ -969,3 +969,18 @@ margin:-11px -12px 9px;padding:11px 12px 8px;
 background:linear-gradient(180deg,rgba(24,17,38,.97),rgba(24,17,38,.92));
 border-radius:14px 14px 0 0}
 }
+
+/* v76: restore floating koala mascot (hidden by v49 declutter
+   #koala-mascot{display:none!important}); bottom-right, click dialogue */
+#koala-mascot{display:flex!important;left:auto!important;
+right:calc(14px + env(safe-area-inset-right,0px));
+bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:1000}
+#koala-bubble{left:auto!important;
+right:calc(82px + env(safe-area-inset-right,0px));
+bottom:calc(44px + env(safe-area-inset-bottom,0px));
+border-radius:16px 16px 4px 16px!important;z-index:1000}
+@media(max-width:640px){
+#koala-mascot{right:calc(10px + env(safe-area-inset-right,0px));
+bottom:calc(12px + env(safe-area-inset-bottom,0px))}
+#koala-bubble{right:calc(68px + env(safe-area-inset-right,0px));
+bottom:calc(38px + env(safe-area-inset-bottom,0px))}}

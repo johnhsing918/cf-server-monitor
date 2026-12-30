@@ -1081,11 +1081,11 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   // mascot
   var LINES=['嗨！我是小考拉，點我幹嘛呀','今天線路也穩穩的',
     '台灣那台到湖南最快哦','BGM 是《不是我的》哦','主題可以換五種顏色',
-    '平安夜快樂！','下面有今日數據故事','✦ 謝謝你來看我的探針',
+    '今天也要開開心心哦','下面有今日數據故事','✦ 謝謝你來看我的探針',
     '美國、韓國、台灣三台都在跑','夜深了也要注意休息哦'];
   function buildMascot(){
     if(document.getElementById('koala-mascot'))return;
-    var m=el('div',null,'');m.id='koala-mascot';m.title='點我';
+    var m=el('div',null,'🐨');m.id='koala-mascot';m.title='點我';m.setAttribute('role','button');m.setAttribute('aria-label','小考拉，點我聊天');
     var bubble=el('div');bubble.id='koala-bubble';
     var idx=0,timer=null;
     m.addEventListener('click',function(ev){
@@ -1763,7 +1763,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   ['今天線路也穩穩的','Routes are stable today','今日も回線は安定'],
   ['夜深了也要注意休息哦','It is late, get some rest','夜更かし注意、休んでね'],
   ['冬天到了，注意保暖','Winter is here, stay warm','冬だよ、暖かくしてね'],
-  ['平安夜快樂！','Merry Christmas Eve!','クリスマスイブおめでとう！'],
+  ['今天也要開開心心哦','Merry Christmas Eve!','クリスマスイブおめでとう！'],
   ['🎃 萬聖節快樂','🎃 Happy Halloween','🎃 ハッピーハロウィン'],
   ['✦ 情人節快樂','✦ Happy Valentine Day','✦ ハッピーバレンタイン'],
   ['正在讀三台機器的故事…','Reading the story of three servers…','3台のサーバーの物語を読み込み中…'],
