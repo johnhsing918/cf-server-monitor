@@ -790,3 +790,23 @@ html body .servers-grid{align-items:start!important}
 html body .server-card{align-self:start!important;height:auto!important;min-height:0!important;justify-content:flex-start!important}
 html body .server-card .server-space{display:none!important;flex:0 0 0!important;height:0!important;min-height:0!important;margin:0!important;padding:0!important}
 html body .server-card .ping-panel,html body .server-card .three-net-panel,html body .server-card .server-card-network-panel,html body .server-card .city-ping-box,html body .server-card .stream-unlock-box{margin-top:10px!important}
+
+/* v64: country pills premium neon glow */
+html body .filter-bar{gap:10px!important}
+html body .filter-tag{--pill:#f472b6;--pill2:#a78bfa;display:inline-flex!important;align-items:center!important;gap:8px!important;
+padding:7px 8px 7px 12px!important;border-radius:999px!important;border:1px solid transparent!important;cursor:pointer;
+color:#fbcfe8!important;font-weight:800!important;letter-spacing:.08em!important;
+background:linear-gradient(160deg,rgba(63,50,92,.92),rgba(34,26,54,.94)) padding-box,linear-gradient(92deg,var(--pill),var(--pill2),#34d399) border-box!important;
+box-shadow:0 0 14px color-mix(in srgb,var(--pill) 45%,transparent),0 0 34px color-mix(in srgb,var(--pill2) 22%,transparent),inset 0 1px 0 rgba(255,255,255,.14)!important;
+text-shadow:0 0 6px rgba(249,168,212,.9),0 0 16px rgba(244,114,182,.55)!important;transition:transform .2s ease,box-shadow .2s ease}
+html body .filter-tag[data-filter="tw"]{--pill:#34d399;--pill2:#f472b6}
+html body .filter-tag[data-filter="kr"]{--pill:#818cf8;--pill2:#38bdf8}
+html body .filter-tag[data-filter="us"]{--pill:#f472b6;--pill2:#a78bfa}
+html body .filter-tag:hover{transform:translateY(-2px);box-shadow:0 0 20px color-mix(in srgb,var(--pill) 65%,transparent),0 0 48px color-mix(in srgb,var(--pill2) 35%,transparent),inset 0 1px 0 rgba(255,255,255,.18)!important}
+html body .filter-tag.active{color:#fff!important;box-shadow:0 0 24px color-mix(in srgb,var(--pill) 80%,transparent),0 0 60px color-mix(in srgb,var(--pill2) 45%,transparent),inset 0 0 18px color-mix(in srgb,var(--pill) 28%,transparent)!important}
+html body .filter-tag img{width:22px!important;height:16px!important;object-fit:cover!important;border-radius:4px!important;
+box-shadow:0 2px 8px rgba(0,0,0,.5),0 0 10px color-mix(in srgb,var(--pill) 55%,transparent)!important;outline:1px solid rgba(255,255,255,.35)}
+html body .filter-tag .filter-tag-label{color:#fbcfe8!important;-webkit-text-fill-color:#fbcfe8!important}
+html body .filter-tag .filter-tag-count{display:inline-flex!important;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 7px;
+border-radius:999px!important;font-weight:900!important;color:#2b1030!important;-webkit-text-fill-color:#2b1030!important;text-shadow:none!important;
+background:linear-gradient(135deg,var(--pill),var(--pill2))!important;box-shadow:0 0 12px color-mix(in srgb,var(--pill) 70%,transparent)!important}
