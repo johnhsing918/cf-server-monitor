@@ -865,3 +865,35 @@ box-shadow:0 0 8px var(--cc)}
 /* v67 stream checked_at small text */
 .stream-checked{margin-left:auto;font-size:10.5px;font-weight:400;color:rgba(220,200,230,.55);letter-spacing:.02em;white-space:nowrap}
 .stream-title{display:flex;align-items:center;gap:6px}
+
+/* v69: 特效 visibly toggles (mobile perf rules had killed it: sky z0 + animation-duration:0 + tiny faint stars) */
+html.koala-fx-on #koala-sky{display:block!important;z-index:60!important;pointer-events:none}
+html.koala-fx-off #koala-sky{display:none!important}
+html.koala-fx-on #koala-sky .kstar{opacity:.9!important;max-width:4px!important;max-height:4px!important;
+background:#fbcfe8;box-shadow:0 0 8px rgba(249,168,212,.95),0 0 18px rgba(167,139,250,.65);
+animation:koalaTwinkle var(--d,3s) ease-in-out infinite alternate!important}
+html.koala-fx-on #koala-sky .kstar:nth-child(3n){background:#a5f3fc;box-shadow:0 0 8px rgba(103,232,249,.95),0 0 18px rgba(103,232,249,.55)}
+#koala-sky .kfx-petal{position:absolute;top:-5vh;width:var(--s,10px);height:calc(var(--s,10px)*.72);
+border-radius:80% 4px 80% 4px;opacity:.85;
+background:linear-gradient(135deg,rgba(251,207,232,.95),rgba(244,114,182,.65));
+box-shadow:0 0 10px rgba(244,114,182,.55);
+animation:kfxFall var(--d,10s) linear infinite}
+@keyframes kfxFall{0%{transform:translate3d(0,-5vh,0) rotate(0deg)}100%{transform:translate3d(var(--x,40px),112vh,0) rotate(560deg)}}
+html.koala-fx-on #koala-sky .kfx-petal{animation:kfxFall var(--d,10s) linear infinite!important}
+html.koala-fx-on #koala-sky .kmeteor{display:block!important;animation:koalaMeteor var(--d,7s) linear infinite!important}
+#koala-funbar button.kf-pop{animation:kfPop .45s cubic-bezier(.2,1.6,.4,1)!important}
+@keyframes kfPop{0%{transform:scale(.92)}55%{transform:scale(1.10)}100%{transform:scale(1)}}
+
+/* v69: city chips two-row grid - bar in own row, can never overlap 丟包 text */
+.city-chip{display:grid!important;grid-template-columns:auto minmax(0,1fr) auto;
+grid-template-areas:"dot name val" "bar bar bar";align-items:center;
+column-gap:6px;row-gap:5px;padding:7px 10px 8px!important;border-radius:16px!important}
+.city-dot{grid-area:dot}.city-name{grid-area:name;overflow:hidden;text-overflow:ellipsis}
+.city-val{grid-area:val;margin-left:0!important;display:flex;flex-direction:column;align-items:flex-end}
+.city-loss{line-height:1.25}
+.city-bar{grid-area:bar;position:static!important;left:auto;right:auto;bottom:auto;width:100%}
+
+/* v69 arena: loss always visible, 0% green / >0 red (overrides earlier !important pink) */
+#koala-arena td.ka-cell .ka-loss{display:block!important;visibility:visible!important;opacity:1!important}
+#koala-arena td.ka-cell .ka-loss.ok{color:#4ade80!important;text-shadow:0 0 8px rgba(74,222,128,.55)}
+#koala-arena td.ka-cell .ka-loss.bad{color:#f87171!important;text-shadow:0 0 8px rgba(248,113,113,.55)}

@@ -725,6 +725,19 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       sky.appendChild(s);
     }
     
+    for(var p=0;p<16;p++){
+      var pt=el('span','kfx-petal');
+      pt.style.cssText='left:'+(Math.random()*100)+'%;--d:'+(7+Math.random()*7).toFixed(1)+
+        's;--x:'+((Math.random()*120-60).toFixed(0))+'px;--s:'+(7+Math.random()*7).toFixed(0)+
+        'px;animation-delay:-'+(Math.random()*12).toFixed(1)+'s';
+      sky.appendChild(pt);
+    }
+    for(var m2=0;m2<3;m2++){
+      var mt=el('span','kmeteor');
+      mt.style.cssText='left:'+(45+Math.random()*55)+'%;top:'+(Math.random()*35)+
+        '%;--d:'+(6+Math.random()*5).toFixed(1)+'s;animation-delay:-'+(Math.random()*8).toFixed(1)+'s';
+      sky.appendChild(mt);
+    }
     var fest=festival();
     if(fest&&fest.snow){
       for(var k=0;k<12;k++){
@@ -737,7 +750,15 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       }
     }
     document.body.appendChild(sky);
-    sky.style.display=store('koala-fx')==='off'?'none':'';
+    applyFx();
+  }
+  function applyFx(){
+    var on=store('koala-fx')!=='off';
+    document.documentElement.classList.toggle('koala-fx-on',on);
+    document.documentElement.classList.toggle('koala-fx-off',!on);
+    var sky=document.getElementById('koala-sky');
+    if(sky)sky.style.display=on?'':'none';
+    return on;
   }
   // BGM: user's song, loop. Browsers block autoplay with sound, so
   // try on load, then start on first interaction unless user turned
@@ -824,12 +845,19 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     musicBtn.addEventListener('click',function(){toggleMusic(musicBtn);});
     row.appendChild(musicBtn);
     var fxBtn=el('button',null,'特效');
-    function fxLabel(){fxBtn.classList.toggle('kf-on',store('koala-fx')!=='off');}
+    fxBtn.setAttribute('aria-label','切換星空花瓣特效');
+    function fxLabel(){
+      var on=store('koala-fx')!=='off';
+      fxBtn.classList.toggle('kf-on',on);
+      fxBtn.setAttribute('aria-pressed',on?'true':'false');
+      fxBtn.textContent=on?'特效 · 開':'特效 · 關';
+    }
     fxBtn.addEventListener('click',function(){
       var off=store('koala-fx')==='off';
       store('koala-fx',off?'on':'off');
-      var sky=document.getElementById('koala-sky');
-      if(sky)sky.style.display=off?'':'none';fxLabel();
+      if(!document.getElementById('koala-sky'))buildSky();else applyFx();
+      fxLabel();
+      fxBtn.classList.remove('kf-pop');void fxBtn.offsetWidth;fxBtn.classList.add('kf-pop');
     });
     fxLabel();row.appendChild(fxBtn);
     var fontBtn=el('button',null,'圓體');
@@ -1482,11 +1510,10 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         td.appendChild(el('span','ka-ms',v!=null?String(v):'—'));
         td.appendChild(el('small',null,' ms'));
         var loss=s[c.loss];
-        if(typeof loss==='number'){
-          var lossEl=el('span','ka-loss','丟包 '+loss+'%');
-          if(loss===0)lossEl.style.color='#4ade80';
-          td.appendChild(lossEl);
-        }
+        // v69: packet loss ALWAYS shown in every arena cell, incl. 0%
+        var lossEl=el('span','ka-loss '+(typeof loss==='number'&&loss>0?'bad':'ok'),
+          '丟包 '+(typeof loss==='number'?loss+'%':'—'));
+        td.appendChild(lossEl);
         var bar=el('div','ka-bar');var fill=document.createElement('i');
         fill.style.width=(v!=null?Math.max(4,Math.min(100,v/2.6)):0)+'%';
         bar.appendChild(fill);td.appendChild(bar);
@@ -1498,7 +1525,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
           chip.appendChild(document.createTextNode(c.short+'選 '));
           chip.appendChild(el('b',null,s.name));
           var winLoss=typeof s[c.loss]==='number'?s[c.loss]:0;
-          chip.appendChild(document.createTextNode('（'+v+'ms'+(winLoss?' · 丟包 '+winLoss+'%':'')+
+          chip.appendChild(document.createTextNode('（'+v+'ms · 丟包 '+winLoss+'%'+
             (second!=null&&second>winV?'，綜合分領先第二 '+(Math.round((second-winV)*10)/10)+' 分':'')+'）'));
           verdict.appendChild(chip);
         }
