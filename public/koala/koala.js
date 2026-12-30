@@ -48,7 +48,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       }
       var rows = data[name].nodes.map(function (n) {
         var val = n.ms === null ? 'Timeout' : n.ms + 'ms';
-        var loss = n.loss ? ' <span style="color:#f87171">' + n.loss + '%</span>' : '';
+        var loss = (typeof n.loss === 'number') ? ' <span style="color:' + (n.loss > 0 ? '#f87171' : '#4ade80') + '">丟包 ' + n.loss + '%</span>' : '';
         return '<div style="display:flex;justify-content:space-between;gap:8px">' +
           '<span style="opacity:.85">' + n.name + '</span>' +
           '<span style="color:' + color(n.ms) + ';font-variant-numeric:tabular-nums">' + val + loss + '</span></div>';
@@ -1271,8 +1271,11 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         td.appendChild(el('span','ka-ms',v!=null?String(v):'—'));
         td.appendChild(el('small',null,' ms'));
         var loss=s[c.loss];
-        if(typeof loss==='number'&&loss>0)
-          td.appendChild(el('span','ka-loss','丟包 '+loss+'%'));
+        if(typeof loss==='number'){
+          var lossEl=el('span','ka-loss','丟包 '+loss+'%');
+          if(loss===0)lossEl.style.color='#4ade80';
+          td.appendChild(lossEl);
+        }
         var bar=el('div','ka-bar');var fill=document.createElement('i');
         fill.style.width=(v!=null?Math.max(4,Math.min(100,v/2.6)):0)+'%';
         bar.appendChild(fill);td.appendChild(bar);
