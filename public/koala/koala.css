@@ -942,8 +942,6 @@ max-height:392px;overflow-y:auto;overflow-x:hidden;
 overscroll-behavior:contain;scroll-behavior:smooth;
 -webkit-overflow-scrolling:touch;scrollbar-gutter:stable;
 scroll-padding-top:52px;padding-right:14px!important;padding-bottom:36px!important;
-scrollbar-width:thin;
-scrollbar-color:rgba(244,114,182,.65) transparent;
 -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 10px,#000 calc(100% - 30px),transparent 100%);
 mask-image:linear-gradient(to bottom,transparent 0,#000 10px,#000 calc(100% - 30px),transparent 100%)}
 html body .server-card .stream-unlock-box::-webkit-scrollbar{width:6px;height:6px}
@@ -984,3 +982,30 @@ border-radius:16px 16px 4px 16px!important;z-index:1000}
 bottom:calc(12px + env(safe-area-inset-bottom,0px))}
 #koala-bubble{right:calc(68px + env(safe-area-inset-right,0px));
 bottom:calc(38px + env(safe-area-inset-bottom,0px))}}
+
+/* v78: Chrome 121+ standard scrollbar-color overrides ::-webkit-scrollbar
+   (thick pink bar in screenshot) - removed above; force thin gradient.
+   Koala mascot moved bottom-LEFT, bubble to its right. */
+@supports selector(::-webkit-scrollbar){
+html body .server-card .stream-unlock-box{scrollbar-width:auto!important;scrollbar-color:auto!important}
+html body .server-card .stream-unlock-box::-webkit-scrollbar{width:6px!important;height:6px!important}
+html body .server-card .stream-unlock-box::-webkit-scrollbar-track{background:transparent!important;border:none!important}
+html body .server-card .stream-unlock-box::-webkit-scrollbar-thumb{
+background:linear-gradient(180deg,#f9a8d4,#a78bfa 55%,#67e8f9)!important;
+border-radius:999px!important;border:1px solid transparent!important;background-clip:padding-box!important;
+box-shadow:0 0 8px rgba(244,114,182,.6)!important;min-height:44px}
+html body .server-card .stream-unlock-box:hover::-webkit-scrollbar{width:6px!important}
+}
+@supports not selector(::-webkit-scrollbar){
+html body .server-card .stream-unlock-box{scrollbar-width:thin;scrollbar-color:rgba(244,114,182,.65) transparent}
+}
+#koala-mascot{right:auto!important;left:calc(14px + env(safe-area-inset-left,0px))!important;
+bottom:calc(16px + env(safe-area-inset-bottom,0px))!important}
+#koala-bubble{right:auto!important;left:calc(82px + env(safe-area-inset-left,0px))!important;
+bottom:calc(44px + env(safe-area-inset-bottom,0px))!important;
+border-radius:16px 16px 16px 4px!important}
+@media(max-width:640px){
+#koala-mascot{left:calc(10px + env(safe-area-inset-left,0px))!important;
+bottom:calc(12px + env(safe-area-inset-bottom,0px))!important}
+#koala-bubble{left:calc(68px + env(safe-area-inset-left,0px))!important;
+bottom:calc(38px + env(safe-area-inset-bottom,0px))!important}}
