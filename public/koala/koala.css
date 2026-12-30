@@ -810,3 +810,31 @@ html body .filter-tag .filter-tag-label{color:#fbcfe8!important;-webkit-text-fil
 html body .filter-tag .filter-tag-count{display:inline-flex!important;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 7px;
 border-radius:999px!important;font-weight:900!important;color:#2b1030!important;-webkit-text-fill-color:#2b1030!important;text-shadow:none!important;
 background:linear-gradient(135deg,var(--pill),var(--pill2))!important;box-shadow:0 0 12px color-mix(in srgb,var(--pill) 70%,transparent)!important}
+
+/* v65: refined line SVG icons in glowing circles (Fig2 style), no cheap emoji */
+.stream-title,.stream-group{display:flex!important;align-items:center;gap:8px}
+.stream-ico,.ko-btn-ico{display:inline-flex;flex:none;align-items:center;justify-content:center;border-radius:50%;
+border:1px solid rgba(249,168,212,.45);background:radial-gradient(circle at 35% 30%,rgba(249,168,212,.22),rgba(249,168,212,.05) 70%);
+color:#f9a8d4;box-shadow:0 0 10px rgba(244,114,182,.45),0 0 24px rgba(219,39,119,.22),inset 0 0 8px rgba(249,168,212,.18)}
+.stream-ico{width:26px;height:26px}
+.stream-group .stream-ico{width:23px;height:23px}
+.stream-ico svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;
+filter:drop-shadow(0 0 4px currentColor)}
+.stream-group .stream-ico svg{width:13px;height:13px}
+.stream-ico.cyan,.ko-btn-ico.cyan{border-color:rgba(103,232,249,.5);color:#67e8f9;
+background:radial-gradient(circle at 35% 30%,rgba(103,232,249,.20),rgba(103,232,249,.04) 70%);
+box-shadow:0 0 10px rgba(34,211,238,.45),0 0 24px rgba(34,211,238,.20),inset 0 0 8px rgba(103,232,249,.16)}
+.stream-ico.green{border-color:rgba(110,231,183,.5);color:#6ee7b7;
+background:radial-gradient(circle at 35% 30%,rgba(110,231,183,.20),rgba(110,231,183,.04) 70%);
+box-shadow:0 0 10px rgba(52,211,153,.45),0 0 24px rgba(52,211,153,.20),inset 0 0 8px rgba(110,231,183,.16)}
+.stream-ico.violet{border-color:rgba(167,139,250,.55);color:#c4b5fd;
+background:radial-gradient(circle at 35% 30%,rgba(167,139,250,.22),rgba(167,139,250,.05) 70%);
+box-shadow:0 0 10px rgba(139,92,246,.5),0 0 24px rgba(139,92,246,.22),inset 0 0 8px rgba(167,139,250,.18)}
+.ko-btn-ico{width:22px;height:22px;vertical-align:-6px;margin-right:6px}
+.ko-btn-ico svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;
+filter:drop-shadow(0 0 4px currentColor)}
+.ko-btn-ico.amber{border-color:rgba(251,191,36,.55);color:#fbbf24;margin-right:2px;
+background:radial-gradient(circle at 35% 30%,rgba(251,191,36,.20),rgba(251,191,36,.04) 70%);
+box-shadow:0 0 10px rgba(245,158,11,.45),0 0 24px rgba(245,158,11,.20),inset 0 0 8px rgba(251,191,36,.16)}
+#koala-lang-menu .head{display:flex;align-items:center}
+#koala-lang-pill .globe{display:inline-flex}

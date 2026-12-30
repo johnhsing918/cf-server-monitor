@@ -177,8 +177,20 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     popcornflix:'Popcornflix', crunchyroll:'Crunchyroll',
     directv:'DirecTV Stream', metaai:'Meta AI'
   };
-  var GROUP_LABELS = { multination:'🌐 多國 Multination', tw:'🇹🇼 台灣 Taiwan',
-    kr:'🇰🇷 韓國 Korea', us:'🇺🇸 北美 · 美國 North America' };
+  // v65: refined line SVG icons in glowing circles (Fig2 style), no cheap emoji
+  var SICONS = {
+    play:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9.2v5.6L15 12z"/>',
+    globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/>',
+    pin:'<path d="M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/>'
+  };
+  function sico(name, cls) {
+    return '<i class="stream-ico ' + (cls || '') + '" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24">' + SICONS[name] + '</svg></i>';
+  }
+  var GROUP_LABELS = { multination: sico('globe','cyan') + '<span>多國 Multination</span>',
+    tw: sico('pin','green') + '<span>🇹🇼 台灣 Taiwan</span>',
+    kr: sico('pin','violet') + '<span>🇰🇷 韓國 Korea</span>',
+    us: sico('pin','pink') + '<span>🇺🇸 北美 · 美國 North America</span>' };
   var data = null;
   function pill(key, v) {
     v = v || {};
@@ -211,7 +223,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       if (!Object.keys(groups).length) {
         groups = { multination: ['bahamut','netflix','disney','youtube','chatgpt'] };
       }
-      var html = '<div class="stream-title">🎬 串流解鎖</div>';
+      var html = '<div class="stream-title">' + sico('play','pink') + '<span>串流解鎖</span></div>';
       Object.keys(groups).forEach(function (g) {
         html += '<div class="stream-group">' + (GROUP_LABELS[g] || g) + '</div>' +
           '<div class="stream-pills">' +
@@ -442,12 +454,12 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var upd=el('span','ko-updated','載入中…');upd.id='ko-updated';
     head.appendChild(upd);
     head.appendChild(el('span','ko-spacer'));
-    var share=el('button','ko-btn','🔗 分享面板');
+    var share=el('button','ko-btn');share.innerHTML='<i class="ko-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></i><span>分享面板</span>';
     share.type='button';
     share.addEventListener('click',function(){
       var url=location.origin+location.pathname;
-      function done(){share.textContent='✅ 已複製連結';
-        setTimeout(function(){share.textContent='🔗 分享面板';},2200);}
+      function done(){var orig=share.innerHTML;share.innerHTML='<i class="ko-btn-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></svg></i><span>已複製連結</span>';
+        setTimeout(function(){share.innerHTML=orig;},2200);}
       if(navigator.share){navigator.share({title:document.title,url:url}).catch(function(){});}
       else if(navigator.clipboard&&navigator.clipboard.writeText){
         navigator.clipboard.writeText(url).then(done).catch(function(){});
@@ -1018,7 +1030,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     {name:'🇹🇼 台灣',key:'台灣',lat:25.03,lon:121.56,color:'#34d399',dx:34,dy:14},
     {name:'🇰🇷 韓國春川',key:'韓國春川',lat:37.88,lon:127.73,color:'#818cf8',dx:26,dy:-36},
     {name:'🇺🇸 美國',key:'美國',lat:39.5,lon:-98.4,color:'#f472b6',dx:0,dy:-34},
-    {name:'🏠 湖南長沙',key:null,lat:28.23,lon:112.94,color:'#fbbf24',home:true,dx:-38,dy:-30}
+    {name:'湖南長沙',key:null,lat:28.23,lon:112.94,color:'#fbbf24',home:true,dx:-38,dy:-30}
   ];
   var LAND=[
     [[-168,66],[-140,70],[-125,71],[-110,68],[-95,69],[-85,66],[-80,62],[-78,58],[-65,50],[-55,47],[-65,44],[-70,42],[-74,39],[-76,35],[-80,32],[-81,26],[-84,30],[-89,30],[-94,29],[-97,26],[-97,22],[-94,18],[-90,21],[-87,21],[-88,16],[-83,9],[-79,9],[-83,15],[-90,14],[-95,16],[-102,18],[-105,20],[-110,24],[-114,29],[-117,33],[-122,37],[-124,42],[-124,47],[-130,54],[-140,60],[-152,60],[-162,61],[-168,66]],
@@ -1234,6 +1246,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       var dot=document.createElement('span');dot.className='kg-dot';
       dot.style.background=n.color;dot.style.color=n.color;
       chip.appendChild(dot);
+      if(n.home){var hi=document.createElement('i');hi.className='ko-btn-ico amber';hi.setAttribute('aria-hidden','true');
+        hi.innerHTML='<svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg>';chip.appendChild(hi);}
       chip.appendChild(document.createTextNode(n.name));
       if(n.key){
         var b=document.createElement('b');b.textContent=' · 電信 —';
@@ -1686,8 +1700,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   ['已運行 ','Up ','稼働 '],
   ['更新於 ','Updated ','更新 '],
   ['更新失敗，稍後自動重試','Update failed, retrying soon','更新失敗、まもなく再試行'],
-  ['🔗 分享面板','🔗 Share panel','🔗 パネルを共有'],
-  ['✅ 已複製連結','✅ Link copied','✅ リンクをコピーしました'],
+  ['分享面板','Share panel','パネルを共有'],
+  ['已複製連結','Link copied','リンクをコピーしました'],
   ['↻ 刷新','↻ Refresh','↻ 更新'],
   ['極佳','Excellent','最高'],
   ['良好','Good','良好'],
@@ -1860,7 +1874,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var menu=document.createElement('div');menu.id='koala-lang-menu';
     menu.setAttribute('role','menu');menu.setAttribute('aria-label','Language / 語言 / 言語');
     var head=document.createElement('div');head.className='head';
-    head.textContent='🌐 Language';menu.appendChild(head);
+    head.innerHTML='<i class="ko-btn-ico cyan" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg></i><span>Language</span>';menu.appendChild(head);
     LANGS.forEach(function(x){
       var b=document.createElement('button');b.dataset.lang=x[0];
       b.setAttribute('role','menuitemradio');
@@ -1876,7 +1890,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     pill.setAttribute('aria-haspopup','menu');pill.setAttribute('aria-expanded','false');
     pill.setAttribute('aria-label','Language / 語言 / 言語');
     pill.title='Language / 語言 / 言語';
-    var g=document.createElement('span');g.className='globe';g.textContent='🌐';
+    var g=document.createElement('span');g.className='globe ko-btn-ico cyan';g.setAttribute('aria-hidden','true');g.innerHTML='<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>';
     var cur=document.createElement('span');cur.id='koala-lang-cur';cur.textContent=langName(lang);
     var chev=document.createElement('span');chev.className='chev';chev.textContent='▾';
     pill.appendChild(g);pill.appendChild(cur);pill.appendChild(chev);
