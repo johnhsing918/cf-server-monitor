@@ -909,3 +909,8 @@ max-width:none!important;margin-left:0!important;margin-right:0!important;box-si
 html body .stat-content-meter{overflow:hidden}
 html body .stat-content-meter .stat-bar-container{flex:1 1 auto!important;min-width:32px}
 html body .stat-content-meter .stat-value{flex:0 0 auto;white-space:nowrap;position:relative;z-index:1}
+
+/* v72: top header title notably larger (was 12px terminal-title), glow kept */
+html body .terminal-header .terminal-title{font-size:clamp(19px,2.2vw,26px)!important;font-weight:800!important;letter-spacing:.08em!important;line-height:1.25;white-space:nowrap}
+html body .site-title{font-size:clamp(19px,2vw,24px)!important;line-height:1.3}
+@media (max-width:640px){html body .terminal-header .terminal-title{font-size:18px!important;letter-spacing:.04em!important}html body .site-title{font-size:19px!important}}
