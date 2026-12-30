@@ -860,3 +860,7 @@ box-shadow:0 0 8px var(--cc),0 0 16px color-mix(in srgb,var(--cc) 60%,transparen
 .city-bar{position:absolute;left:12px;right:12px;bottom:4px;height:3px;border-radius:99px;background:rgba(255,255,255,.10)}
 .city-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--cc),color-mix(in srgb,var(--cc) 45%,#fff));
 box-shadow:0 0 8px var(--cc)}
+
+/* v67 stream checked_at small text */
+.stream-checked{margin-left:auto;font-size:10.5px;font-weight:400;color:rgba(220,200,230,.55);letter-spacing:.02em;white-space:nowrap}
+.stream-title{display:flex;align-items:center;gap:6px}

@@ -241,7 +241,19 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       if (!Object.keys(groups).length) {
         groups = { multination: ['bahamut','netflix','disney','youtube','chatgpt'] };
       }
-      var html = '<div class="stream-title">' + sico('film','pink') + '<span>串流解鎖</span></div>';
+      // v67 dedupe: Bahamut in country section -> drop from multination
+      var seen = {};
+      Object.keys(groups).forEach(function (g) {
+        if (g !== 'multination') groups[g].forEach(function (k) { seen[k] = 1; });
+      });
+      if (groups.multination)
+        groups.multination = groups.multination.filter(function (k) { return !seen[k]; });
+      var checked = entry.checked_at ? new Date(entry.checked_at) : null;
+      var checkedTxt = checked && !isNaN(checked)
+        ? '檢測於 ' + checked.toLocaleString('zh-TW', {hour12:false, month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) + ' · 每 6 小時更新'
+        : '';
+      var html = '<div class="stream-title">' + sico('film','pink') + '<span>串流解鎖</span>' +
+        (checkedTxt ? '<span class="stream-checked">' + checkedTxt + '</span>' : '') + '</div>';
       Object.keys(groups).forEach(function (g) {
         html += '<div class="stream-group">' + (GROUP_LABELS[g] || g) + '</div>' +
           '<div class="stream-pills">' +
@@ -1391,7 +1403,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     if(box)return box;
     box=el('div');box.id='koala-arena';
     box.appendChild(el('div','ka-title','線路擂台 · 湖南用哪台最快'));
-    box.appendChild(el('div','ka-sub','延遲越低越快 · 每行標出最快一台 · 每 20 秒更新'));
+    box.appendChild(el('div','ka-sub','綜合分 = 延遲 + 丟包%×10ms · 分低者勝 · 每行標出最快一台 · 每 20 秒更新'));
     var scale=el('div','ka-scale');
     scale.appendChild(el('span',null,'15ms · 快'));
     scale.appendChild(el('span','ka-grad'));
@@ -1448,9 +1460,12 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     verdict.textContent='';
     var wins={},bestOverall=null;
     CARRIERS.forEach(function(c){
+      // v67: ranking includes packet loss, score = ms + loss%*10
       var vals=servers.map(function(s){
         var on=s.last_updated&&(Date.now()-s.last_updated<180000);
-        return on&&typeof s[c.key]==='number'?s[c.key]:null;
+        if(!on||typeof s[c.key]!=='number')return null;
+        var loss=typeof s[c.loss]==='number'?s[c.loss]:0;
+        return s[c.key]+loss*10;
       });
       var present=vals.filter(function(v){return v!=null;}).sort(function(a,b){return a-b;});
       var best=present.length?present[0]:null;
@@ -1478,12 +1493,13 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         tr.appendChild(td);
         if(winV!=null&&winV===best){
           wins[s.name]=(wins[s.name]||0)+1;
-          if(!bestOverall||v<bestOverall.ms)bestOverall={name:s.name,ms:v,carrier:c.short};
+          if(!bestOverall||winV<bestOverall.score)bestOverall={name:s.name,ms:v,score:winV,carrier:c.short};
           var chip=el('span','ka-chip');
           chip.appendChild(document.createTextNode(c.short+'選 '));
           chip.appendChild(el('b',null,s.name));
-          chip.appendChild(document.createTextNode('（'+v+'ms'+
-            (second!=null&&second>v?'，比第二快 '+(second-v)+'ms':'')+'）'));
+          var winLoss=typeof s[c.loss]==='number'?s[c.loss]:0;
+          chip.appendChild(document.createTextNode('（'+v+'ms'+(winLoss?' · 丟包 '+winLoss+'%':'')+
+            (second!=null&&second>winV?'，綜合分領先第二 '+(Math.round((second-winV)*10)/10)+' 分':'')+'）'));
           verdict.appendChild(chip);
         }
       });
@@ -1617,7 +1633,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   ['領域','Domain','領域'],
   ['小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測','Koala VPS Monitor · Hunan carrier latency updates every 20s · route labels measured by each VPS every 6h','小考拉 VPS 監視 · 湖南3キャリア遅延は20秒ごとに更新 · 回線ラベルは各VPSが6時間ごとに実測'],
   ['平安夜快樂！雪花飄飄，三台機器陪你過節 ','Merry Christmas Eve! Snow is falling, three servers keep you company ','クリスマスイブおめでとう！雪が舞い、3台のサーバーが一緒にお祝い '],
-  ['延遲越低越快 · 每行標出最快一台 · 每 20 秒更新','Lower latency is faster · fastest marked per row · updates every 20s','遅延が低いほど速い · 各行の最速を表示 · 20秒ごとに更新'],
+  ['綜合分 = 延遲 + 丟包%×10ms · 分低者勝 · 每行標出最快一台 · 每 20 秒更新','Lower latency is faster · fastest marked per row · updates every 20s','遅延が低いほど速い · 各行の最速を表示 · 20秒ごとに更新'],
   ['弧線從湖南出發流向三台 VPS · 圖例是即時湖南電信延遲 · 可以拖動旋轉地球','Arcs flow from Hunan to the three VPS · legend shows live Hunan Telecom latency · drag to spin','弧は湖南から3台のVPSへ · 凡例は湖南電信のリアルタイム遅延 · ドラッグで回転'],
   ['🎆 跨年夜！倒數迎接新的一年','🎆 New Year Eve! Counting down to a new year','🎆 大晦日！新年へのカウントダウン'],
   ['🎉 新年快樂！新的一年線路繼續快','🎉 Happy New Year! May routes stay fast','🎉 あけましておめでとう！今年も回線が速くありますように'],
