@@ -773,3 +773,10 @@ background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.13)}
 .stream-group:first-of-type{margin-top:2px}
 .stream-pill.info{border-color:rgba(125,211,252,.4)}
 .stream-pill.info .stream-badge{color:#082f49;background:linear-gradient(135deg,#7dd3fc,#a5b4fc)}
+
+/* v63: VPS group header neon glow, matching 小考拉 VPS 探針 title */
+html body .group-header{color:#fbcfe8!important;-webkit-text-fill-color:#fbcfe8!important;
+text-shadow:0 0 6px rgba(249,168,212,.95),0 0 18px rgba(244,114,182,.65),0 0 42px rgba(219,39,119,.45),0 0 64px rgba(167,139,250,.35)!important;
+box-shadow:0 0 18px rgba(244,114,182,.28),0 0 42px rgba(167,139,250,.16),inset 0 0 18px rgba(244,114,182,.10)}
+html body .group-header .group-count{color:#fbcfe8!important;
+text-shadow:0 0 6px rgba(249,168,212,.9),0 0 18px rgba(244,114,182,.55)!important}
