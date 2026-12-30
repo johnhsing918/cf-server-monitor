@@ -1,16 +1,72 @@
-// Koala v64: Hunan Telecom latency source fix (Taiwan only) (scalar + history series + WS).
+// Koala v71: Hunan Telecom latency source fix (Taiwan only), all data paths.
 // The native agent measures ping_ct by TCP connect to a Hunan CT node,
-// but CT delays SYN-ACK/echo replies to some sources by ~250ms
-// (Taiwan showed 277ms while real RTT to Changsha backbone is ~28ms).
-// cf-city-ping on each VPS now measures CT via TTL backbone probe when
-// TCP is delayed, reported through cf-route-updater /city-ping.
-// Patch /api/servers ping_ct/loss_ct with that real measurement so
-// arena/overview/globe all show the same true value.
+// but CT delays SYN-ACK/echo replies to the Taiwan source by ~250ms
+// (Taiwan showed ~272ms while real RTT to Changsha backbone is ~28ms).
+// cf-city-ping on each VPS measures CT via TTL backbone probe when TCP is
+// delayed, reported through cf-route-updater /city-ping (changsha-ct).
+// Correct every path that feeds a view, Taiwan only, only while the
+// city-ping data is fresh (<10 min): /api/servers (scalar + ping series +
+// latestReportUpdates replay), /api/server (detail legend scalar),
+// /api/history/all (history chart series, delta subtracted to keep shape),
+// and live WebSocket batchUpdate samples. Other carriers (cu/cm/node_1)
+// match city-ping as-is and are left untouched; loss series stay real.
 (function(){
   if(window.__koalaCtFix)return;window.__koalaCtFix=1;
   var CITY='https://cf-route-updater.john-box01.workers.dev/city-ping';
-  var cityCache=null,cityAt=0,idName={};
-  function ctMs(name){if(name!=='台灣')return null;if(Date.now()-cityAt>600000)return null;var e=cityCache&&cityCache[name];if(!e||!e.nodes)return null;var n=e.nodes.find(function(x){return x.key==='changsha-ct';});return n&&typeof n.ms==='number'?n.ms:null;}
+  var cityCache=null,cityAt=0,idName={},lastDelta=0;
+  try{idName=JSON.parse(localStorage.getItem('koala-id-name')||'{}')||{};}catch(e){idName={};}
+  function saveIds(){try{localStorage.setItem('koala-id-name',JSON.stringify(idName));}catch(e){}}
+  function ctNode(){
+    var e=cityCache&&cityCache['台灣'];
+    if(!e||!e.nodes)return null;
+    var at=e.updated_at?Date.parse(e.updated_at):cityAt;
+    if(!at||Date.now()-at>600000)return null; // stale correction data: do not use
+    var n=e.nodes.find(function(x){return x.key==='changsha-ct';});
+    return (n&&typeof n.ms==='number')?n:null;
+  }
+  function ctMs(name){if(name!=='台灣')return null;var n=ctNode();return n?n.ms:null;}
+  function median(a){if(!a.length)return null;var b=a.slice().sort(function(x,y){return x-y;});return b[Math.floor(b.length/2)];}
+  // Subtract the near-constant CT delay from a series, keeping its shape.
+  function correctSeries(rows,field,ms){
+    if(!Array.isArray(rows))return;
+    var vals=[];
+    rows.forEach(function(r){if(r&&typeof r[field]==='number'&&r[field]>0)vals.push(r[field]);});
+    var med=median(vals.slice(-20));
+    if(med==null)return;
+    var delta=med-ms;
+    if(delta<=80)return;
+    lastDelta=delta;
+    rows.forEach(function(r){
+      if(r&&typeof r[field]==='number'&&r[field]>ms+80)r[field]=Math.max(1,Math.round(r[field]-delta));
+    });
+  }
+  function correctScalar(d,ms,loss){
+    if(!d||typeof d!=='object')return;
+    if(typeof d.ping_ct==='number'&&d.ping_ct>ms+80){
+      lastDelta=d.ping_ct-ms;
+      d.ping_ct=(lastDelta>80&&d.__koalaLive)?Math.max(1,Math.round(d.ping_ct-lastDelta)):ms;
+    }
+    if(typeof loss==='number'&&typeof d.loss_ct==='number')d.loss_ct=loss;
+    if(Array.isArray(d.ping))correctSeries(d.ping,'ct',ms);
+  }
+  function correctUpdates(updates){
+    var n=ctNode();if(!n||!Array.isArray(updates))return false;
+    var changed=false;
+    updates.forEach(function(u){
+      if(!u||idName[u.serverId]!=='台灣')return;
+      (u.samples||[]).forEach(function(smp){
+        var d=smp&&(smp.data||smp.payload||smp.metrics);
+        if(d&&typeof d.ping_ct==='number'&&d.ping_ct>n.ms+80){
+          var raw=d.ping_ct;
+          d.ping_ct=(lastDelta>80)?Math.max(1,Math.round(raw-lastDelta)):n.ms;
+          if(typeof n.loss==='number'&&typeof d.loss_ct==='number')d.loss_ct=n.loss;
+          if(Array.isArray(d.ping))correctSeries(d.ping,'ct',n.ms);
+          changed=true;
+        }
+      });
+    });
+    return changed;
+  }
   // Live WebSocket samples carry the delayed scalar ping_ct and would
   // overwrite the corrected value; rewrite them on the way in.
   var OrigWS=window.WebSocket;
@@ -21,12 +77,8 @@
         if(type!=='message'||typeof fn!=='function')return origAdd(type,fn,opts);
         return origAdd(type,function(ev){
           try{var msg=JSON.parse(ev.data);
-            if(msg&&msg.type==='batchUpdate'&&Array.isArray(msg.updates)){
-              var changed=false;
-              msg.updates.forEach(function(u){var ms=ctMs(idName[u.serverId]);if(ms==null)return;
-                (u.samples||[]).forEach(function(smp){var d=smp&&(smp.data||smp.payload||smp.metrics);
-                  if(d&&typeof d.ping_ct==='number'&&d.ping_ct>ms+80){d.ping_ct=ms;changed=true;}});});
-              if(changed)ev=new MessageEvent('message',{data:JSON.stringify(msg)});
+            if(msg&&msg.type==='batchUpdate'&&correctUpdates(msg.updates)){
+              ev=new MessageEvent('message',{data:JSON.stringify(msg)});
             }}catch(e){}
           fn(ev);
         },opts);};
@@ -34,49 +86,77 @@
     window.WebSocket.prototype=OrigWS.prototype;
     ['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function(k){window.WebSocket[k]=OrigWS[k];});
   }
+  var origFetch=window.fetch;
   function loadCity(){
     if(cityCache&&Date.now()-cityAt<60000)return Promise.resolve(cityCache);
-    return Promise.race([fetch(CITY),new Promise(function(_,rej){setTimeout(rej,4000);})]).then(function(r){return r.json();}).then(function(j){
+    return Promise.race([origFetch(CITY),new Promise(function(_,rej){setTimeout(rej,4000);})]).then(function(r){return r.json();}).then(function(j){
       if(j&&j.ok){cityCache=j.servers;cityAt=Date.now();}
       return cityCache;
     }).catch(function(){return cityCache;});
   }
-  var origFetch=window.fetch;
+  function learnIds(servers){
+    if(!Array.isArray(servers))return;
+    var changed=false;
+    servers.forEach(function(s){if(s&&s.id&&s.name&&idName[s.id]!==s.name){idName[s.id]=s.name;changed=true;}});
+    if(changed)saveIds();
+  }
+  function jsonResponse(resp,data){
+    return new Response(JSON.stringify(data),{status:resp.status,statusText:resp.statusText,headers:resp.headers});
+  }
   window.fetch=function(input,init){
     var url=typeof input==='string'?input:(input&&input.url)||'';
     var p=origFetch.apply(this,arguments);
-    if(url.indexOf('/api/servers')===-1)return p;
+    var isServers=url.indexOf('/api/servers')!==-1;
+    var isServer=!isServers&&url.indexOf('/api/server')!==-1;
+    var isHistory=url.indexOf('/api/history/all')!==-1;
+    if(!isServers&&!isServer&&!isHistory)return p;
     return Promise.all([p,loadCity()]).then(function(res){
-      var resp=res[0],city=res[1];
-      if(!city)return resp;
+      var resp=res[0];
       return resp.clone().json().then(function(data){
-        if(!data||!data.servers)return resp;
-        data.servers.forEach(function(s){
-          if(s.name!=='台灣')return; // v64: CT delay correction only for Taiwan source; US/KR native TCP is real
-          var entry=city[s.name];
-          if(!entry||!entry.nodes)return;
-          if(entry.updated_at&&Date.now()-Date.parse(entry.updated_at)>600000)return;
-          var ct=entry.nodes.find(function(n){return n.key==='changsha-ct';});
-          if(ct&&typeof ct.ms==='number'){
-            if(s.id)idName[s.id]=s.name;
-            // Native card latestPing reads the ping history series, not the
-            // scalar, so correct the series too: CT adds a near-constant
-            // ~250ms delay, subtract the observed delta to keep the shape.
-            var delta=(typeof s.ping_ct==='number')?s.ping_ct-ct.ms:0;
-            if(delta>80&&Array.isArray(s.ping)){
-              s.ping.forEach(function(p){
-                if(p&&typeof p.ct==='number'&&p.ct>ct.ms+80)p.ct=Math.max(1,Math.round(p.ct-delta));
-              });
-            }
-            s.ping_ct=ct.ms;
-            if(typeof ct.loss==='number')s.loss_ct=ct.loss;
-          }
-        });
-        return new Response(JSON.stringify(data),{status:resp.status,statusText:resp.statusText,headers:resp.headers});
+        var n=ctNode();
+        if(isServers){
+          if(!data||!data.servers)return resp;
+          learnIds(data.servers);
+          if(!n)return resp;
+          data.servers.forEach(function(s){
+            if(s.name!=='台灣')return; // CT delay correction only for Taiwan source; US/KR native TCP is real
+            correctScalar(s,n.ms,n.loss);
+          });
+          correctUpdates(data.latestReportUpdates);
+          return jsonResponse(resp,data);
+        }
+        if(isServer){
+          var s=(data&&data.data&&typeof data.data==='object')?data.data:data;
+          if(!s||typeof s!=='object')return resp;
+          if(s.id&&s.name)learnIds([s]);
+          if(!n||s.name!=='台灣')return resp;
+          correctScalar(s,n.ms,n.loss);
+          correctUpdates(s.latestReportUpdates);
+          return jsonResponse(resp,data);
+        }
+        // /api/history/all?id=... : array of rows (or {data:[...]})
+        var rows=Array.isArray(data)?data:(data&&Array.isArray(data.data)?data.data:null);
+        if(!rows||!rows.length||!n)return resp;
+        var idMatch=url.match(/[?&]id=([^&]+)/);
+        var id=idMatch?decodeURIComponent(idMatch[1]):null;
+        var isTW=(id&&idName[id]==='台灣')||rows[0].region==='TW';
+        if(!isTW)return resp;
+        if(id&&idName[id]!=='台灣'){idName[id]='台灣';saveIds();}
+        correctSeries(rows,'ping_ct',n.ms);
+        return jsonResponse(resp,data);
       }).catch(function(){return resp;});
     });
   };
   loadCity();
+  setInterval(loadCity,120000); // keep correction fresh on long-open pages
+  // Detail pages may never fetch /api/servers, leaving WS samples unmapped;
+  // learn id->name once if we do not know the Taiwan id yet.
+  var knownTW=Object.keys(idName).some(function(k){return idName[k]==='台灣';});
+  if(!knownTW){
+    origFetch('/api/servers').then(function(r){return r.json();}).then(function(d){
+      if(d)learnIds(d.servers);
+    }).catch(function(){});
+  }
 })();
 // Koala v49 premium minimal
 (function(){if(window.__koalaV49)return;window.__koalaV49=1;

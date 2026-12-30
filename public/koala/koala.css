@@ -897,3 +897,15 @@ column-gap:6px;row-gap:5px;padding:7px 10px 8px!important;border-radius:16px!imp
 #koala-arena td.ka-cell .ka-loss{display:block!important;visibility:visible!important;opacity:1!important}
 #koala-arena td.ka-cell .ka-loss.ok{color:#4ade80!important;text-shadow:0 0 8px rgba(74,222,128,.55)}
 #koala-arena td.ka-cell .ka-loss.bad{color:#f87171!important;text-shadow:0 0 8px rgba(248,113,113,.55)}
+
+/* v71: desktop width alignment - injected sections share the native
+   .container width (1600px) instead of a narrower 1200px centered column,
+   so arena/story/play/overview/globe/visitor edges line up with the
+   panel header and VPS section below. */
+#koala-visitor,#koala-globe,#koala-overview,#koala-arena,#koala-funbar,#koala-story{
+max-width:none!important;margin-left:0!important;margin-right:0!important;box-sizing:border-box}
+
+/* v71: disk/stat meter text must never be struck through by its bar */
+html body .stat-content-meter{overflow:hidden}
+html body .stat-content-meter .stat-bar-container{flex:1 1 auto!important;min-width:32px}
+html body .stat-content-meter .stat-value{flex:0 0 auto;white-space:nowrap;position:relative;z-index:1}
