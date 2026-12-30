@@ -1,3 +1,47 @@
+// Koala v61: Hunan Telecom latency source fix.
+// The native agent measures ping_ct by TCP connect to a Hunan CT node,
+// but CT delays SYN-ACK/echo replies to some sources by ~250ms
+// (Taiwan showed 277ms while real RTT to Changsha backbone is ~28ms).
+// cf-city-ping on each VPS now measures CT via TTL backbone probe when
+// TCP is delayed, reported through cf-route-updater /city-ping.
+// Patch /api/servers ping_ct/loss_ct with that real measurement so
+// arena/overview/globe all show the same true value.
+(function(){
+  if(window.__koalaCtFix)return;window.__koalaCtFix=1;
+  var CITY='https://cf-route-updater.john-box01.workers.dev/city-ping';
+  var cityCache=null,cityAt=0;
+  function loadCity(){
+    if(cityCache&&Date.now()-cityAt<60000)return Promise.resolve(cityCache);
+    return fetch(CITY).then(function(r){return r.json();}).then(function(j){
+      if(j&&j.ok){cityCache=j.servers;cityAt=Date.now();}
+      return cityCache;
+    }).catch(function(){return cityCache;});
+  }
+  var origFetch=window.fetch;
+  window.fetch=function(input,init){
+    var url=typeof input==='string'?input:(input&&input.url)||'';
+    var p=origFetch.apply(this,arguments);
+    if(url.indexOf('/api/servers')===-1)return p;
+    return Promise.all([p,loadCity()]).then(function(res){
+      var resp=res[0],city=res[1];
+      if(!city)return resp;
+      return resp.clone().json().then(function(data){
+        if(!data||!data.servers)return resp;
+        data.servers.forEach(function(s){
+          var entry=city[s.name];
+          if(!entry||!entry.nodes)return;
+          var ct=entry.nodes.find(function(n){return n.key==='changsha-ct';});
+          if(ct&&typeof ct.ms==='number'){
+            s.ping_ct=ct.ms;
+            if(typeof ct.loss==='number')s.loss_ct=ct.loss;
+          }
+        });
+        return new Response(JSON.stringify(data),{status:resp.status,statusText:resp.statusText,headers:resp.headers});
+      }).catch(function(){return resp;});
+    });
+  };
+  loadCity();
+})();
 // Koala v49 premium minimal
 (function(){if(window.__koalaV49)return;window.__koalaV49=1;
 var _MO=window.MutationObserver;window.MutationObserver=function(cb){var t=null,last=null;return new _MO(function(m,o){last=[m,o];if(t)return;t=setTimeout(function(){t=null;var a=last;last=null;try{cb(a[0],a[1])}catch(e){}},400);});};
@@ -65,6 +109,58 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   }
   load();
   setInterval(load, 60000);
+  new MutationObserver(render).observe(document.documentElement, { childList: true, subtree: true });
+})();
+
+// Streaming unlock per server card (v61): measured on each VPS by
+// cf-city-ping.py (cached 6h), reported via cf-route-updater.
+(function () {
+  var API = 'https://cf-route-updater.john-box01.workers.dev/stream-unlock';
+  var SERVICES = [
+    ['bahamut', '巴哈姆特動畫瘋'],
+    ['netflix', 'Netflix'],
+    ['disney', 'Disney+'],
+    ['youtube', 'YouTube Premium'],
+    ['chatgpt', 'ChatGPT']
+  ];
+  var data = null;
+  function render() {
+    if (!data) return;
+    document.querySelectorAll('.server-card').forEach(function (card) {
+      var name = Object.keys(data).find(function (n) {
+        return card.textContent.indexOf(n) !== -1;
+      });
+      if (!name) return;
+      var box = card.querySelector('.stream-unlock-box');
+      if (!box) {
+        box = document.createElement('div');
+        box.className = 'stream-unlock-box';
+        box.style.cssText = 'margin:10px 14px 14px;padding:10px 12px;border-radius:12px;background:rgba(0,0,0,.28);font-size:12px;line-height:1.9';
+        card.appendChild(box);
+      }
+      var svc = data[name].services || {};
+      var rows = SERVICES.map(function (pair) {
+        var v = svc[pair[0]] || {};
+        var label, color;
+        if (v.status === 'unlocked') { label = '✓ 已解鎖' + (v.region ? ' · ' + v.region : ''); color = '#4ade80'; }
+        else if (v.status === 'blocked') { label = '✗ 地區限制'; color = '#f87171'; }
+        else { label = '？ 未知'; color = '#fde68a'; }
+        return '<div style="display:flex;justify-content:space-between;gap:8px">' +
+          '<span style="opacity:.85">' + pair[1] + '</span>' +
+          '<span style="color:' + color + '">' + label + '</span></div>';
+      }).join('');
+      var html = '<div style="font-weight:600;margin-bottom:4px;color:#f9a8d4">串流解鎖</div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;column-gap:18px">' + rows + '</div>';
+      if (box.innerHTML !== html) box.innerHTML = html;
+    });
+  }
+  function load() {
+    fetch(API).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok) { data = j.servers; render(); }
+    }).catch(function () { /* keep last data */ });
+  }
+  load();
+  setInterval(load, 300000);
   new MutationObserver(render).observe(document.documentElement, { childList: true, subtree: true });
 })();
 
