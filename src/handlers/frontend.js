@@ -46,7 +46,7 @@ async function loadFrontendFiles(env) {
 
     if (!files['dashboard.html'] && env.DB) {
       try { const rows=await env.DB.prepare("SELECT data FROM backup_assets WHERE path='/dashboard.html' ORDER BY idx").all();
-        const list=rows&&rows.results; if(list&&list.length) const bin=atob(list.map(r=>r.data).join(''));const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);files['dashboard.html']=new TextDecoder().decode(bytes);
+        const list=rows&&rows.results; if(list&&list.length){const bin=atob(list.map(r=>r.data).join(''));const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);files['dashboard.html']=new TextDecoder().decode(bytes);}
       } catch(e) {}
     }
     filesCache = files;
