@@ -72,7 +72,7 @@ function withoutPrivateServerFields(server) {
 function fixTimestamp(server){
   // v79 audit#15: servers.timestamp stale/0; authoritative is last_updated (metrics ts)
   const lu=Number(server.last_updated||0);
-  if(lu>0) server.timestamp=lu;
+  if(lu>0) server.timestamp=lu; const bt=Number(server.boot_time||0); if(bt>0) server.boot_time=String(Math.floor(bt/60000)*60000);
   return server;
 }
 
