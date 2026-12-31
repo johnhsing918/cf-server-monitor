@@ -3,6 +3,7 @@ import { execSync } from 'child_process';
 import fs from 'fs-extra';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { addSriToHtml } from './sri.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -54,6 +55,15 @@ const dashboardHtmlPath = path.join(distDir, 'dashboard.html');
 if (fs.existsSync(indexHtmlPath)) {
   fs.renameSync(indexHtmlPath, dashboardHtmlPath);
   console.log('Renamed index.html → dashboard.html');
+}
+
+// SRI: pin every local script/stylesheet in dashboard.html to the bytes just
+// written to dist/ (external dynamic fonts are exempt, see scripts/sri.js).
+if (fs.existsSync(dashboardHtmlPath)) {
+  const { html, applied, exemptExternal } = addSriToHtml(fs.readFileSync(dashboardHtmlPath, 'utf8'), distDir);
+  fs.writeFileSync(dashboardHtmlPath, html);
+  console.log(`SRI applied to ${applied.length} local assets: ${applied.join(', ')}`);
+  console.log(`SRI exempt external dynamic: ${exemptExternal.join(', ')}`);
 }
 
 console.log('Build complete!');

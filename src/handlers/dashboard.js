@@ -55,22 +55,42 @@ function normalizePublicIpFields(item, ensureFields = true) {
   return item;
 }
 
-function withoutPrivateServerFields(server) {
-  const item = { ...server };
-  delete item.bandwidth;
-  delete item.note;
-  delete item.auto_update;
-  // v79 audit#5: IPs already reduced to reachability 1/0; also drop internal-only fields
-  delete item.history_partition_id;
-  delete item.rx_correction;
-  delete item.tx_correction;
-  // v80 #11 trim internal config not needed by public panel
-  for (const f of ['interface','collect_interval','report_interval','wss_report_interval','connection_mode','ping_mode','custom_ct','custom_cu','custom_cm','custom_bd','node_1','node_2','node_3','node_4','traffic_alert_percent','traffic_alert_state','offline_notify_disabled','is_hidden','sort_order','auto_renewal']) delete item[f];
-  const bt=Number(item.boot_time||0); if(bt>0) item.boot_time=String(Math.floor(bt/60000)*60000); // v80 #16 align main/backup
+// Public allowlist (v81 #16): anything not listed never leaves the API,
+// including future/internal columns added to the servers table.
+const PUBLIC_SERVER_FIELDS = ['id','name','server_group','region','tags','price',
+  'billing_cycle','currency','expire_date','traffic_limit','traffic_calc_type',
+  'reset_day','timestamp','last_updated','is_online','cpu','load_avg',
+  'net_in_speed','net_out_speed','net_rx','net_tx','net_rx_monthly','net_tx_monthly',
+  'processes','tcp_conn','udp_conn','ram_total','ram_used','swap_total','swap_used',
+  'disk_total','disk_used','disk','cpu_cores','cpu_info','gpu_info','arch','os',
+  'kernel_version','agent_version','ip_v4','ip_v6','boot_time','ping','loss',
+  'ping_ct','ping_cu','ping_cm','ping_bd','ping_node_1','ping_node_2','ping_node_3','ping_node_4',
+  'loss_ct','loss_cu','loss_cm','loss_bd','loss_node_1','loss_node_2','loss_node_3','loss_node_4'];
+const PUBLIC_SAMPLE_FIELDS = new Set(PUBLIC_SERVER_FIELDS);
+
+function withoutPrivateServerFields(server, sys = {}, canViewPrivate = false) {
+  const item = {};
+  for (const field of PUBLIC_SERVER_FIELDS) {
+    if (server[field] !== undefined) item[field] = server[field];
+  }
+  const bt = Number(item.boot_time || 0);
+  if (bt > 0) item.boot_time = String(Math.floor(bt / 60000) * 60000);
+  if (!canViewPrivate) {
+    // show_* are enforced server-side, not just hidden in the UI.
+    if (sys.show_price !== 'true') { delete item.price; delete item.currency; delete item.billing_cycle; }
+    if (sys.show_expire !== 'true') delete item.expire_date;
+    if (sys.show_tf !== 'true') {
+      delete item.traffic_limit; delete item.traffic_calc_type; delete item.reset_day;
+      delete item.net_rx_monthly; delete item.net_tx_monthly;
+    }
+    if (sys.show_three_net_details !== 'true') {
+      for (const f of PROBE_FIELDS) { delete item[`ping_${f}`]; delete item[`loss_${f}`]; }
+      delete item.ping; delete item.loss;
+    }
+  }
   return normalizePublicIpFields(item);
 }
 function fixTimestamp(server){
-  // v79 audit#15: servers.timestamp stale/0; authoritative is last_updated (metrics ts)
   const lu=Number(server.last_updated||0);
   if(lu>0) server.timestamp=lu; const bt=Number(server.boot_time||0); if(bt>0) server.boot_time=String(Math.floor(bt/60000)*60000);
   return server;
@@ -81,7 +101,11 @@ function normalizeLatestReportSample(sample) {
   const data = sample?.data || sample?.payload || sample?.metrics;
   if (!data || typeof data !== 'object') return null;
 
-  const publicData = coerceNumericMetricFields(normalizePublicIpFields({ ...data }, false));
+  const picked = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (PUBLIC_SAMPLE_FIELDS.has(key) || key === 'sample_timestamp') picked[key] = value;
+  }
+  const publicData = coerceNumericMetricFields(normalizePublicIpFields(picked, false));
   const ts = sample.ts ?? sample.timestamp;
   return ts === undefined ? { data: publicData } : { ts, data: publicData };
 }
@@ -216,10 +240,14 @@ export async function handleServerAPI(request, env, sys) {
   mergeMetricsIntoServer(server, latestMetrics);
   server.latestReportUpdates = realtimeState.latestReportUpdates;
   server.sysConfig = {
-    long_history_points: Number(normalizeLongHistoryPoints(sys.long_history_points))
+    long_history_points: Number(normalizeLongHistoryPoints(sys.long_history_points)),
+    show_price: sys.show_price === 'true',
+    show_expire: sys.show_expire === 'true',
+    show_tf: sys.show_tf === 'true',
+    show_three_net_details: sys.show_three_net_details === 'true'
   };
   
-  return createSuccessResponse(omitNullLossProbeFields(fixTimestamp(withoutPrivateServerFields(server))));
+  return createSuccessResponse(omitNullLossProbeFields(fixTimestamp(withoutPrivateServerFields(server, sys, canViewPrivate))));
 }
 
 export async function handleServersAPI(request, env, sys) {
@@ -231,15 +259,18 @@ export async function handleServersAPI(request, env, sys) {
   }
   markFrontendRealtimeActive();
   
-  const results = (await getAllServers(env.DB, canViewPrivate)).map(withoutPrivateServerFields);
-  const shouldIncludeLatencyHistory = true; // v80 #2 arena median needs series regardless of three-net toggle
+  const rawServers = await getAllServers(env.DB, canViewPrivate);
+  let results = rawServers.map(s => withoutPrivateServerFields(s, sys, canViewPrivate));
+  const shouldIncludeLatencyHistory = canViewPrivate || sys.show_three_net_details === 'true';
   
   const serverIds = results.map(server => server.id).filter(Boolean);
   const [latestMetricsMap, realtimeState, latencyHistory] = await Promise.all([
     getLatestMetricsForAllServers(env.DB),
     getRealtimeStateForServers(env, serverIds),
     shouldIncludeLatencyHistory
-      ? getDashboardLatencyHistory(env.DB, results)
+      // rawServers carries history_partition_id (stripped from public results
+      // by the allowlist); latency history needs it to locate the partition.
+      ? getDashboardLatencyHistory(env.DB, rawServers)
       : Promise.resolve(new Map())
   ]);
   attachLatencyHistoryToServers(results, latencyHistory);
@@ -276,6 +307,9 @@ export async function handleServersAPI(request, env, sys) {
     }
   }
   
+  // mergeMetricsIntoServer re-adds metric fields; re-apply allowlist + show_*
+  // so hidden price/expire/traffic/three-net data cannot leak back in.
+  results = results.map(s => withoutPrivateServerFields(s, sys, canViewPrivate));
   const globalOffline = results.length - globalOnline;
 
   const data = {

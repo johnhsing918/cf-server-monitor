@@ -17,13 +17,25 @@ const getAdminPath = () => {
   return '/admin'
 }
 
+// Reload at most once per 30s: a persistent 401/403 (e.g. broken
+// Turnstile) must not spin the page in a reload loop.
+const reloadOnce = (key) => {
+  try {
+    const last = Number(sessionStorage.getItem(key) || 0)
+    if (Date.now() - last < 30000) return false
+    sessionStorage.setItem(key, String(Date.now()))
+  } catch (_) {}
+  window.location.reload()
+  return true
+}
+
 const redirectToAdminLogin = () => {
   if (typeof window === 'undefined') return
 
   const adminPath = getAdminPath()
   if (window.location.pathname === adminPath || window.location.pathname.startsWith(`${adminPath}/`)) {
-    // 401 时 handleResponse 已清除 jwt_token，reload 后后台落到登录页，不会再次触发 401
-    window.location.reload()
+    // 401 时 handleResponse 已清除 jwt_token，reload 后后台落到登录页
+    reloadOnce('koala-reload-401')
     return
   }
 
@@ -78,7 +90,7 @@ const handleResponse = async (res, options = {}) => {
     localStorage.removeItem(STORAGE.TURNSTILE_TOKEN)
     localStorage.removeItem(TURNSTILE_VERIFIED_KEY)
     if (autoRedirect) {
-      window.location.reload()
+      reloadOnce('koala-reload-403')
     }
     return { error: DEFAULT_ERROR_MESSAGES[403], status: 403 }
   }
@@ -120,37 +132,64 @@ const handleResponse = async (res, options = {}) => {
 }
 
 const doFetch = async (url, init, timeoutMs = null) => {
+  const callerSignal = init?.signal || null
   if (!timeoutMs) {
     return fetch(url, init)
   }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onCallerAbort = () => controller.abort()
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort()
+    else callerSignal.addEventListener?.('abort', onCallerAbort, { once: true })
+  }
   try {
     return await fetch(url, { ...init, signal: controller.signal })
   } finally {
     clearTimeout(timer)
+    callerSignal?.removeEventListener?.('abort', onCallerAbort)
   }
 }
 
+// In-flight GET dedupe: identical concurrent GETs share one request.
+// Keyed by base+url+auth/turnstile mode; never caches past settle.
+const inflightGets = new Map()
+const dedupeGet = (key, factory) => {
+  if (inflightGets.has(key)) return inflightGets.get(key)
+  const promise = factory().finally(() => { inflightGets.delete(key) })
+  inflightGets.set(key, promise)
+  return promise
+}
+
 const request = async (method, url, body, options = {}) => {
-  const { includeAuth = true, includeTurnstile = true, autoRedirect = true, baseUrl = null, timeoutMs = null } = options
+  const { includeAuth = true, includeTurnstile = true, autoRedirect = true, baseUrl = null, timeoutMs = null, signal = null } = options
   const headers = createHeaders(includeAuth, includeTurnstile, baseUrl, options)
   const base = baseUrl || getApiBases()[0]
 
-  try {
-    const res = await doFetch(`${base}${url}`, {
-      method,
-      headers,
-      body: body != null ? JSON.stringify(body) : undefined,
-      credentials: 'include'
-    }, timeoutMs)
-    return { ...(await handleResponse(res, { autoRedirect, baseUrl: base })), baseUrl: base }
-  } catch (e) {
-    if (e.name === 'AbortError') {
-      return { error: 'timeout', status: 0, baseUrl: base, timeout: true }
+  const run = async () => {
+    try {
+      const res = await doFetch(`${base}${url}`, {
+        method,
+        headers,
+        body: body != null ? JSON.stringify(body) : undefined,
+        credentials: 'include',
+        signal: signal || undefined
+      }, timeoutMs)
+      return { ...(await handleResponse(res, { autoRedirect, baseUrl: base })), baseUrl: base }
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        return { error: signal?.aborted ? 'aborted' : 'timeout', status: 0, baseUrl: base, timeout: !signal?.aborted }
+      }
+      return { error: e.message || 'Network error', status: 0, baseUrl: base }
     }
-    return { error: e.message || 'Network error', status: 0, baseUrl: base }
   }
+  if (method === 'GET' && !signal) {
+    const key = [base, url, includeAuth, includeTurnstile,
+      options.includeTurnstileToken ?? '', options.includeTurnstileVerified ?? '',
+      autoRedirect].join('|')
+    return dedupeGet(key, run)
+  }
+  return run()
 }
 
 const fetchWithBase = async (baseUrl, url, options, method = 'GET', body = null) => {

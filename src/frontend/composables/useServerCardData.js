@@ -48,7 +48,8 @@ const normalizeProbeMetricValue = (value) => {
 const formatPercentValue = (value) => {
   const number = Number(value)
   if (!Number.isFinite(number)) return '--'
-  return `${Number.isInteger(number) ? number : number.toFixed(1)}%`
+  const clamped = Math.max(0, Math.min(100, number))
+  return `${Number.isInteger(clamped) ? clamped : clamped.toFixed(1)}%`
 }
 
 const trimFixed = (value, digits = 1) => {
@@ -279,8 +280,9 @@ export function useServerCardData(props) {
     if (ping === null || ping === undefined || ping === '' || ping === '0') {
       return false
     }
-    const val = parseInt(ping)
-    return val > 0
+    const val = Number(ping)
+    // Timeout sentinels (9999-style) are not a real latency.
+    return Number.isFinite(val) && val > 0 && val <= 2000
   }
 
   const isPingDisabled = (ping) => ping === false || ping === 'false'

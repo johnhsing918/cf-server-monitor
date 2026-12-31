@@ -95,11 +95,19 @@ export const t = (key) => {
   return translations[currentLang.value]?.[key] || translations[DEFAULT_LANGUAGE]?.[key] || key
 }
 
+const applyDocumentLang = (lang) => {
+  if (typeof document !== 'undefined' && lang) {
+    document.documentElement.lang = lang
+  }
+}
+
 export const setLanguage = async (lang) => {
   const resolvedLang = normalizeLanguagePreference(lang, '')
+  if (!resolvedLang) return false
   const loaded = await loadLanguage(resolvedLang)
   if (!loaded) return false
   currentLang.value = resolvedLang
+  applyDocumentLang(resolvedLang)
   localStorage.setItem(LANGUAGE_STORAGE_KEY, resolvedLang)
   window.dispatchEvent(new CustomEvent('languageChanged', { detail: { lang: resolvedLang } }))
   return true
@@ -115,6 +123,7 @@ export const applyDefaultLanguage = async (lang) => {
   const loaded = await loadLanguage(resolvedLang)
   const nextLang = loaded ? resolvedLang : DEFAULT_LANGUAGE
   currentLang.value = nextLang
+  applyDocumentLang(nextLang)
   window.dispatchEvent(new CustomEvent('languageChanged', { detail: { lang: nextLang } }))
   return nextLang
 }

@@ -31,21 +31,25 @@ export function createCorsHeaders(origin, allowedOrigins) {
   return headers;
 }
 
+const ALLOWED_METHODS = ['GET', 'POST', 'HEAD', 'OPTIONS'];
+const ALLOWED_HEADERS = ['authorization', 'content-type', 'x-app-password',
+  'x-turnstile-token', 'x-turnstile-verified', 'x-agent-version',
+  'x-agent-config-schema', 'x-agent-config-md5'];
+
 export function createOptionsResponse(request, allowedOrigins) {
   const origin = request.headers.get('Origin');
   const headers = createCorsHeaders(origin, allowedOrigins);
-  
-  const requestMethod = request.headers.get('Access-Control-Request-Method');
-  if (requestMethod) {
-    headers.set('Access-Control-Allow-Methods', requestMethod);
+  if (!isOriginAllowed(origin, allowedOrigins)) {
+    headers.set('Content-Length', '0');
+    return new Response(null, { status: 204, headers });
   }
-  
-  const requestHeaders = request.headers.get('Access-Control-Request-Headers');
-  if (requestHeaders) {
-    headers.set('Access-Control-Allow-Headers', requestHeaders);
-  }
-  
-  headers.set('Access-Control-Max-Age', '86400');
+  const requestMethod = String(request.headers.get('Access-Control-Request-Method') || '').toUpperCase();
+  headers.set('Access-Control-Allow-Methods',
+    ALLOWED_METHODS.includes(requestMethod) ? requestMethod : 'GET, POST');
+  const requested = String(request.headers.get('Access-Control-Request-Headers') || '')
+    .split(',').map(h => h.trim().toLowerCase()).filter(h => ALLOWED_HEADERS.includes(h));
+  if (requested.length) headers.set('Access-Control-Allow-Headers', requested.join(', '));
+  headers.set('Access-Control-Max-Age', '600');
   headers.set('Content-Length', '0');
   
   return new Response(null, {

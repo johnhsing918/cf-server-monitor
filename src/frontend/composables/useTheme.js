@@ -95,6 +95,10 @@ export const useTheme = () => {
 
   const onThemeChange = (callback) => {
     themeChangeCallbacks.push(callback);
+    return () => {
+      const index = themeChangeCallbacks.indexOf(callback);
+      if (index !== -1) themeChangeCallbacks.splice(index, 1);
+    };
   };
 
   onMounted(() => {

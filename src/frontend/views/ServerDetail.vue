@@ -32,7 +32,7 @@
         <div class="host-name">
           <span class="prompt">root@</span>
           <span v-if="server.region && server.region !== 'xx'" class="country-os-icons">
-            <img :src="getPublicAssetUrl('flags/' + getFlagRegionCode(server.region) + '.svg')" :alt="server.region" class="flag-img">
+            <img :src="getPublicAssetUrl('flags/' + getFlagRegionCode(server.region) + '.svg')" :alt="''" loading="lazy" class="flag-img">
             <OsIcon :os="server.os" />
           </span>
           <span v-else class="country-os-icons">
@@ -374,7 +374,7 @@
       <div class="modal-dialog">
         <div class="modal-header">
           <div class="modal-title">$ sudo login</div>
-          <button class="modal-close" @click="showLoginModal = false">✕</button>
+          <button type="button" class="modal-close" :aria-label="trans.close" @click="showLoginModal = false">✕</button>
         </div>
         <div class="modal-body-content">
           <p class="modal-body-text">{{ trans.loginRequired }}</p>
@@ -430,9 +430,10 @@ if (!serverId) {
 }
 
 const apiIndex = ref(0)
-const indexParam = route.query.apiIndex
-if (indexParam !== undefined && indexParam !== null && !isNaN(parseInt(indexParam))) {
-  apiIndex.value = parseInt(indexParam)
+const indexParam = Array.isArray(route.query.apiIndex) ? route.query.apiIndex[0] : route.query.apiIndex
+const parsedApiIndex = Number.parseInt(indexParam, 10)
+if (Number.isInteger(parsedApiIndex) && parsedApiIndex >= 0 && parsedApiIndex < 100) {
+  apiIndex.value = parsedApiIndex
 }
 
 const server = ref({})
@@ -563,7 +564,8 @@ const timeOptions = computed(() => {
   ]
 })
 
-const isOnline = computed(() => isServerOnline(server.value))
+const detailNow = ref(Date.now())
+const isOnline = computed(() => isServerOnline(server.value, detailNow.value))
 
 const cpuPercent = computed(() => (parseFloat(server.value.cpu) || 0).toFixed(1))
 
@@ -1815,6 +1817,19 @@ const goToLogin = () => {
 
 let liveSocket = null
 let liveConnectionClosedByUser = false
+let detailMounted = false
+let fallbackPollTimer = null
+let detailNowTimer = null
+
+const startFallbackPolling = () => {
+  if (fallbackPollTimer || !detailMounted) return
+  fallbackPollTimer = setInterval(() => {
+    if (!document.hidden && detailMounted) fetchCurrentStatus()
+  }, 30000)
+}
+const stopFallbackPolling = () => {
+  if (fallbackPollTimer) { clearInterval(fallbackPollTimer); fallbackPollTimer = null }
+}
 
 const initChartsOnMount = async () => {
   if (isInitializingCharts || chartsReady.value) return
@@ -1834,14 +1849,15 @@ const initChartsOnMount = async () => {
     }
   } else {
     isInitializingCharts = false
-    setTimeout(initChartsOnMount, 30)
+    if (detailMounted) setTimeout(initChartsOnMount, 30)
   }
 }
 
 const handleVisibility = () => {
-  if (!liveSocket) return
+  if (!liveSocket || !detailMounted) return
   if (document.hidden) {
     clearLatestReportReplayTimers()
+    stopFallbackPolling()
     liveSocket.close()
   } else if (showLiveTimeoutModal.value || liveConnectionClosedByUser) {
     return
@@ -1853,6 +1869,7 @@ const handleVisibility = () => {
 const closeLiveConnection = () => {
   showLiveTimeoutModal.value = false
   liveConnectionClosedByUser = true
+  stopFallbackPolling()
   liveSocket?.close()
 }
 
@@ -1900,9 +1917,12 @@ const init = async () => {
     fetchCurrentStatus(),
     loadThemeOptionsFromConfig()
   ])
+  if (!detailMounted) return
   await initChartsOnMount()
+  if (!detailMounted) return
 
   await loadAllHistory(currentHours.value)
+  if (!detailMounted) return
   replayLatestReportUpdates(initialData)
 
   liveSocket = createLiveSocket(String(serverId), {
@@ -1912,7 +1932,10 @@ const init = async () => {
     onTimeout: () => {
       showLiveTimeoutModal.value = true
     },
-    onStatus: ({ connected }) => {}
+    onStatus: ({ connected, reason }) => {
+      if (connected) stopFallbackPolling()
+      else if (reason === 'max reconnect attempts reached') startFallbackPolling()
+    }
   }, apiIndex.value)
 
   document.addEventListener('visibilitychange', handleVisibility)
@@ -1925,12 +1948,17 @@ watch([cpuChartRef, gpuChartRef, gpuMemChartRef, gpuClockChartRef, gpuPowerChart
 })
 
 onMounted(() => {
+  detailMounted = true
+  detailNowTimer = setInterval(() => { detailNow.value = Date.now() }, 5000)
   init()
 })
 
 onUnmounted(() => {
+  detailMounted = false
+  stopFallbackPolling()
+  if (detailNowTimer) { clearInterval(detailNowTimer); detailNowTimer = null }
   document.removeEventListener('visibilitychange', handleVisibility)
-  if (liveSocket) liveSocket.close()
+  if (liveSocket) { liveSocket.close(); liveSocket = null }
   clearLatestReportReplayTimers()
   lastGpuSignature = ''
   safeDestroyCharts()

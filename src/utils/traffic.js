@@ -9,9 +9,10 @@
 export const GB = 1024 * 1024 * 1024;
 
 // 规范化 traffic_limit（单位 GB）：有限正数否则 0
+export const MAX_TRAFFIC_LIMIT_GB = 10000000; // 10 PB sanity ceiling
 export function normalizeTrafficLimitGb(value) {
   const n = typeof value === 'number' ? value : parseFloat(value);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  return Number.isFinite(n) && n > 0 ? Math.min(n, MAX_TRAFFIC_LIMIT_GB) : 0;
 }
 
 // 规范化阈值百分比：整数并夹取到 0..100
@@ -32,8 +33,12 @@ export function normalizePctOrNull(value) {
 
 // 按计算类型取当月已用字节
 export function getTrafficUsageBytes(rxMonthly, txMonthly, calcType) {
-  const rx = parseFloat(rxMonthly) || 0;
-  const tx = parseFloat(txMonthly) || 0;
+  const sane = v => {
+    const n = parseFloat(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(n, Number.MAX_SAFE_INTEGER) : 0;
+  };
+  const rx = sane(rxMonthly);
+  const tx = sane(txMonthly);
   switch (calcType) {
     case 'dl': return rx;
     case 'ul': return tx;

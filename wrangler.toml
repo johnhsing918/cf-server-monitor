@@ -9,7 +9,7 @@ keep_vars = true
 # 定时任务配置（UTC）
 # - 每分钟：执行离线节点、资源告警
 # - 每小时：合并执行其他定时任务（表轮换、旧表清理、按配置时区/小时触发服务器到期检测）
-# - 注意同步修改deploy和index.js scheduled函数里面的值
+# Unified cron (v81): single per-minute trigger; hourly/weekly derived in scheduled(). Keep in sync with deploy.yml.
 [triggers]
 crons = ["*/1 * * * *"]
 

@@ -1,6 +1,6 @@
 import { getAllServers, getLatestMetricsCache, setLatestMetricsCache, getMetricsHistoryCache, setMetricsHistoryCache, getCacheDuration, clearAllCaches } from '../utils/cache.js';
 import { saveSiteOptions, debug, normalizeLongHistoryPoints, DEFAULT_LONG_HISTORY_POINTS } from '../utils/settings.js';
-import { attachDiskMetricsObject, flattenDiskMetrics, isDisabledProbeMetric, normalizeProbeMetricRow } from '../utils/metrics.js';
+import { attachDiskMetricsObject, flattenDiskMetrics, isDisabledProbeMetric, normalizeProbeMetricRow, sanitizeMetrics } from '../utils/metrics.js';
 import { ensureServerOptimization, buildHistoryId, getServerHistoryInfo, getHistoryIdRange } from './indexOptimization.js';
 import { addHistoryColumns } from './updateDatabase.js';
 import {
@@ -20,6 +20,15 @@ import {
 } from '../utils/config.js';
 
 let dbInitialized = false;
+let dbInitPromise = null;
+const HISTORY_ALLOWED_COLUMNS = new Set([
+  'cpu','gpu_info','ram_total','ram_used','disk_total','disk_used','disk_read_bps',
+  'disk_write_bps','disk_read_iops','disk_write_iops','disk_await_ms','disk_util',
+  'processes','net_in_speed','net_out_speed','tcp_conn','udp_conn','swap_total',
+  'swap_used','load_avg','region','kernel_version','agent_version','arch','os',
+  'cpu_info','cpu_cores','boot_time','net_rx','net_tx','net_rx_monthly','net_tx_monthly',
+  ...['ct','cu','cm','bd','node_1','node_2','node_3','node_4'].flatMap(f => [`ping_${f}`, `loss_${f}`])
+]);
 
 const LOSS_AGG_COLUMNS = new Set(['loss_ct', 'loss_cu', 'loss_cm', 'loss_bd', 'loss_node_1', 'loss_node_2', 'loss_node_3', 'loss_node_4']);
 const DEFAULT_HISTORY_MAX_POINTS = 160;
@@ -47,6 +56,15 @@ export function clearDashboardLatencyHistoryCache() {
 }
 
 export async function initDatabase(db) {
+  if (dbInitialized) return;
+  // Init lock: concurrent first requests share one initialization; a failed
+  // attempt clears the lock so the next request can retry.
+  if (dbInitPromise) return dbInitPromise;
+  dbInitPromise = initDatabaseOnce(db).finally(() => { dbInitPromise = null; });
+  return dbInitPromise;
+}
+
+async function initDatabaseOnce(db) {
   if (dbInitialized) return;
 
   debug('初始化数据库');
@@ -211,7 +229,9 @@ export async function getMetricsHistory(
   }
   const idRange = getHistoryIdRange(historyInfo.partitionId, queryStart);
 
-  const columnList = columns.split(',').map(c => c.trim()).filter(c => c && c !== 'timestamp');
+  const columnList = columns.split(',').map(c => c.trim())
+    .filter(c => c && c !== 'timestamp' && HISTORY_ALLOWED_COLUMNS.has(c));
+  if (columnList.length === 0) throw new Error('Invalid history columns');
   const sourceColumns = columnList.join(', ');
   const lossColumns = columnList.filter(col => LOSS_AGG_COLUMNS.has(col));
   const lossWindowExpressions = lossColumns.map(col =>
@@ -549,41 +569,54 @@ export async function getDashboardLatencyHistory(db, servers, options = {}) {
 }
 
 
-export async function weeklyCleanup(db) {
+export function currentWeekKey(now = Date.now()) {
+  const d = new Date(now);
+  const sunday = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - d.getUTCDay()));
+  return sunday.toISOString().slice(0, 10);
+}
+
+export async function weeklyCleanup(db, options = {}) {
+  const weekKey = currentWeekKey(options.now ?? Date.now());
   try {
+    // Idempotent per week + catch-up: a marker records the last rotated
+    // week. Duplicate cron fires are no-ops; a missed Sunday rotates on the
+    // next hourly run instead of never. First run on an existing deployment
+    // only initializes the marker (no surprise mid-week rotation).
+    let marker = null;
+    try {
+      const row = await db.prepare("SELECT value FROM settings WHERE key = 'history_rotation_week'").first();
+      marker = row?.value || null;
+    } catch (_) {}
+    if (marker === weekKey) return { success: true, skipped: true, message: 'alreadyRotated' };
+    if (!marker && !options.force) {
+      await db.prepare(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+      ).bind('history_rotation_week', weekKey).run().catch(() => {});
+      return { success: true, skipped: true, message: 'rotationMarkerInitialized' };
+    }
     debug('[Cleanup] 开始执行表轮换操作...');
-    
-    // 1. 删除旧的 metrics_history_old 表（如果存在）
     await db.prepare(`DROP TABLE IF EXISTS metrics_history_old`).run();
-    debug('[Cleanup] 已删除旧的 metrics_history_old 表');
-    
-    // 2. 将 metrics_history 重命名为 metrics_history_old
     const currentTable = await db.prepare(
       `SELECT name FROM sqlite_master WHERE type='table' AND name='metrics_history'`
     ).first();
-    
     if (currentTable) {
       await db.prepare(`ALTER TABLE metrics_history RENAME TO metrics_history_old`).run();
-      debug('[Cleanup] 已将 metrics_history 重命名为 metrics_history_old');
     }
-  
-    // 3. 重新初始化数据库以创建新的 metrics_history 表
     dbInitialized = false;
     await initDatabase(db);
-
-    debug('[Cleanup] 已创建新的 metrics_history 表');
-    
-    return {
-      success: true,
-      message: '表轮换成功'
-    };
+    await db.prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).bind('history_rotation_week', weekKey).run().catch(() => {});
+    clearDashboardLatencyHistoryCache();
+    return { success: true, message: '表轮换成功' };
   } catch (e) {
     console.error('[Cleanup] 表轮换失败:', e);
     return { success: false, error: e.message };
   }
 }
 
-export async function saveMetricsHistory(db, serverId, historyPartitionId, metrics, regionCode = '', timestamp = null, agentVersion = '') {
+export async function saveMetricsHistory(db, serverId, historyPartitionId, rawMetrics, regionCode = '', timestamp = null, agentVersion = '') {
+  const metrics = sanitizeMetrics(rawMetrics || {});
   const historyId = buildHistoryId(historyPartitionId, timestamp);
   const rawTimestamp = Number(timestamp);
   const now = Number.isFinite(rawTimestamp) && rawTimestamp > 0
@@ -595,7 +628,7 @@ export async function saveMetricsHistory(db, serverId, historyPartitionId, metri
   const parsePing = (val) => {
     if (isDisabledProbeMetric(val)) return DISABLED_PROBE_VALUE;
     const num = parseInt(val);
-    return (num > 0) ? num : null;
+    return (num > 0) ? Math.min(num, 60000) : null;
   };
 
   const parseLoss = (val) => {

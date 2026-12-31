@@ -510,7 +510,7 @@ export default {
   exportServers: 'Export',
   importServers: 'Import',
   settingsImported: 'Site and appearance settings imported (site/appearance)',
-  importSettingsNote: 'Credentials, JWT, Turnstile, custom UA, alert rules, CSP and the index flag are not exported or imported. Import overwrites the current site settings.',
+  importSettingsNote: 'Credentials (account, JWT, Turnstile, Telegram/SMTP, webhook, Cloudflare, app password), custom UA/code, alert rules, CSP and the index flag are not exported or imported; re-enter credentials after migrating. Import overwrites the current site settings.',
   serversExported: 'Servers exported successfully',
   serversExportFailed: 'Failed to export servers',
   serversImported: 'Servers imported successfully',
@@ -593,4 +593,6 @@ export default {
   colorPresetSakura: 'Sakura Pink',
   colorPresetForest: 'Forest Green',
   colorPresetGraphite: 'Graphite',
+  themeConfig: 'Theme Config',
+  home: 'Home'
 }

@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { Miniflare } from 'miniflare';
 
-import { handleAdminAPI } from '../src/handlers/admin.js';
+import { handleAdminAPI, EXPORTABLE_SERVER_FIELDS } from '../src/handlers/admin.js';
 import { parseServerBackup } from '../src/frontend/utils/backup.js';
 import { generateToken } from '../src/middleware/auth.js';
 import {
   clearSiteSettingsCache,
   clearAppearanceSettingsCache,
+  SITE_FIELDS,
+  APPEARANCE_FIELDS,
   IMPORTABLE_SITE_FIELDS,
   IMPORTABLE_APPEARANCE_FIELDS,
   SETTINGS_EXCLUDED_FIELDS,
@@ -117,9 +119,13 @@ async function readSetting(key) {
 
 test('环境相关字段不在导入导出白名单内', () => {
   for (const field of [
-    'username', 'password', 'jwt_secret',
+    'username', 'password', 'jwt_secret', 'token_version',
     'turnstile_enabled', 'turnstile_login_enabled', 'turnstile_site_key', 'turnstile_secret_key',
-    'ua', 'resource_alert_rules', 'csp_static', 'csp_api', 'servers_optimized'
+    'tg_bot_token', 'tg_chat_id',
+    'notification_webhook_url', 'notification_webhook_headers', 'notification_webhook_body',
+    'cloudflare_account_id', 'cloudflare_token',
+    'ua', 'app_password', 'custom_head', 'custom_script',
+    'resource_alert_rules', 'csp_static', 'csp_api', 'servers_optimized'
   ]) {
     assert.ok(SETTINGS_EXCLUDED_FIELDS.includes(field), `${field} 应被排除`);
     assert.equal(IMPORTABLE_SITE_FIELDS.includes(field), false, `${field} 不应出现在站点白名单`);
@@ -127,9 +133,21 @@ test('环境相关字段不在导入导出白名单内', () => {
   }
   assert.ok(IMPORTABLE_SITE_FIELDS.includes('is_public'));
   assert.ok(IMPORTABLE_APPEARANCE_FIELDS.includes('site_title'));
+  // 白名单显式枚举：全集每个字段要么可迁移要么被排除，新增字段漏分类会直接挂测试，
+  // 不会悄悄把新密钥带进备份。
+  for (const field of SITE_FIELDS) {
+    assert.equal(
+      IMPORTABLE_SITE_FIELDS.includes(field) !== SETTINGS_EXCLUDED_FIELDS.includes(field),
+      true, `site 字段 ${field} 必须恰好属于白名单或排除表之一`);
+  }
+  for (const field of APPEARANCE_FIELDS) {
+    assert.equal(
+      IMPORTABLE_APPEARANCE_FIELDS.includes(field) !== SETTINGS_EXCLUDED_FIELDS.includes(field),
+      true, `appearance 字段 ${field} 必须恰好属于白名单或排除表之一`);
+  }
 });
 
-test('export_servers 不会带出凭据、Turnstile、UA、告警规则与 CSP', async () => {
+test('export_servers 不会带出任何凭据（Cloudflare/TG/SMTP/webhook）且 servers 走字段白名单', async () => {
   await seedSettings(
     {
       username: 'admin',
@@ -141,12 +159,22 @@ test('export_servers 不会带出凭据、Turnstile、UA、告警规则与 CSP',
       ua: 'CustomUA/1.0',
       resource_alert_rules: [{ id: 'rule-1' }],
       cloudflare_account_id: 'acc',
-      cloudflare_token: 'token',
+      cloudflare_token: 'cf-secret-token',
+      tg_bot_token: 'smtp://user:smtp-secret-pass@mail.example.com:587',
+      tg_chat_id: '-100999',
+      notification_webhook_url: 'https://hooks.example.com/hook-secret-path',
+      notification_webhook_headers: '{"Authorization":"Bearer webhook-secret"}',
+      notification_webhook_body: '{"token":"webhook-body-secret"}',
+      app_password: 'app-secret-password',
       servers_optimized: 'true',
       is_public: 'false'
     },
-    { site_title: 'My Monitor', csp_static: 'https://cdn.example.com', display_mode: 'table' }
+    { site_title: 'My Monitor', csp_static: 'https://cdn.example.com', display_mode: 'table', custom_script: 'const k="script-secret"' }
   );
+  await db.prepare('DELETE FROM servers').run();
+  await db.prepare(`INSERT INTO servers (id, name, traffic_alert_state, history_partition_id, timestamp, sort_order)
+    VALUES (?, ?, ?, ?, ?, ?)`).bind(
+    '11111111-2222-4333-8444-555555555555', 'Export-01', 'alert-state-secret', 7, 1730000000000, 0).run();
 
   const { status, data } = await adminCall({ action: 'export_servers' });
   assert.equal(status, 200);
@@ -156,19 +184,33 @@ test('export_servers 不会带出凭据、Turnstile、UA、告警规则与 CSP',
     assert.equal(field in site, false, `导出不应包含 ${field}`);
   }
   assert.equal(site.is_public, 'false');
-  // Cloudflare 账号/令牌按需求随备份一起导出，同账号迁移需要它。
-  assert.equal(site.cloudflare_account_id, 'acc');
-  assert.equal(site.cloudflare_token, 'token');
+  // 所有密钥一律不进备份：Cloudflare、TG/SMTP、webhook、App 口令、自定义脚本。
+  const serialized = JSON.stringify(data);
+  for (const secret of ['cf-secret-token', 'smtp-secret-pass', 'hook-secret-path',
+    'webhook-secret', 'webhook-body-secret', 'app-secret-password', 'script-secret',
+    'secret-key', 'hashed-password', JWT_SECRET, '-100999']) {
+    assert.equal(serialized.includes(secret), false, `导出不应包含密钥值 ${secret}`);
+  }
+  // servers 只导出白名单字段，内部状态/分区/时间戳不带出。
+  assert.equal(data.servers.length, 1);
+  for (const key of Object.keys(data.servers[0])) {
+    assert.ok(EXPORTABLE_SERVER_FIELDS.includes(key), `servers 导出含非白名单字段 ${key}`);
+  }
+  assert.equal(data.servers[0].name, 'Export-01');
+  assert.equal(serialized.includes('alert-state-secret'), false);
 
   const appearance = data.settings.appearance;
   assert.equal(appearance.site_title, 'My Monitor');
   assert.equal('csp_static' in appearance, false);
   assert.equal('csp_api' in appearance, false);
+  assert.equal('custom_script' in appearance, false);
 });
 
 test('import_servers 只写入白名单设置，凭据与 UA 保持原值', async () => {
   await seedSettings(
-    { username: 'admin', password: 'hashed-password', jwt_secret: JWT_SECRET, ua: 'cfsm', is_public: 'true' },
+    { username: 'admin', password: 'hashed-password', jwt_secret: JWT_SECRET, ua: 'cfsm', is_public: 'true',
+      cloudflare_account_id: 'old-acc', cloudflare_token: 'old-cf-token',
+      tg_bot_token: 'old-tg-token', notification_webhook_url: 'https://old.example.com/hook' },
     { site_title: 'Old Title', csp_static: 'https://old.example.com' }
   );
 
@@ -186,7 +228,12 @@ test('import_servers 只写入白名单设置，凭据与 UA 保持原值', asyn
         resource_alert_rules: [{ id: 'other-site-rule' }],
         servers_optimized: 'false',
         cloudflare_account_id: 'new-acc',
-        cloudflare_token: 'new-token'
+        cloudflare_token: 'new-token',
+        tg_bot_token: 'smtp://evil:evil-pass@mail.example.com',
+        tg_chat_id: '-100111',
+        notification_webhook_url: 'https://evil.example.com/hook',
+        notification_webhook_headers: '{"Authorization":"Bearer evil"}',
+        notification_webhook_body: '{"token":"evil"}'
       },
       appearance: { site_title: 'Imported Title', csp_static: 'https://evil.example.com' }
     }
@@ -205,8 +252,14 @@ test('import_servers 只写入白名单设置，凭据与 UA 保持原值', asyn
   assert.equal(site.jwt_secret, JWT_SECRET, 'JWT 密钥不能被覆盖');
   assert.equal(site.ua, 'cfsm', 'UA 不能被覆盖');
   assert.equal(site.turnstile_enabled, undefined, 'Turnstile 不能被写入');
-  assert.equal(site.cloudflare_account_id, 'new-acc', 'Cloudflare 账号应随备份导入');
-  assert.equal(site.cloudflare_token, 'new-token', 'Cloudflare 令牌应随备份导入');
+  assert.equal(site.cloudflare_account_id, 'old-acc', 'Cloudflare 账号不能被备份覆盖');
+  assert.equal(site.cloudflare_token, 'old-cf-token', 'Cloudflare 令牌不能被备份覆盖');
+  assert.equal(site.tg_bot_token, 'old-tg-token', 'TG/SMTP 凭据不能被备份覆盖');
+  assert.equal(site.notification_webhook_url, 'https://old.example.com/hook', 'webhook 不能被备份覆盖');
+  for (const field of ['cloudflare_token', 'tg_bot_token', 'notification_webhook_url',
+    'notification_webhook_headers', 'notification_webhook_body']) {
+    assert.ok(data.settings.ignoredFields.includes(field), `${field} 应被报告为忽略`);
+  }
   assert.equal(site.servers_optimized, undefined, '分区标记不能被写入');
 
   const appearance = await readSetting('appearance_options');
@@ -485,8 +538,14 @@ test('导出 → 导入 → 再导出：设置与服务器保持一致', async (
   // 设置必须逐字段一致（含默认值合并后的结果）
   assert.deepEqual(reExported.settings, exported.data.settings);
 
-  // 服务器：traffic_alert_state 不参与迁移，其余字段应完全一致
-  const stripVolatile = (rows) => rows.map(({ traffic_alert_state, ...rest }) => rest);
+  // 服务器：内部字段（traffic_alert_state/history_partition_id/timestamp）
+  // 不在导出白名单内，其余字段应完全一致
+  for (const row of exported.data.servers) {
+    for (const key of Object.keys(row)) {
+      assert.ok(EXPORTABLE_SERVER_FIELDS.includes(key), `round-trip 导出含非白名单字段 ${key}`);
+    }
+  }
+  const stripVolatile = (rows) => rows.map(({ traffic_alert_state, history_partition_id, timestamp, ...rest }) => rest);
   assert.deepEqual(stripVolatile(reExported.servers), stripVolatile(exported.data.servers));
 
   clearSiteSettingsCache();

@@ -510,7 +510,7 @@ export default {
   exportServers: 'Exporter',
   importServers: 'Importer',
   settingsImported: 'Réglages du site et de l’apparence importés (site/apparence)',
-  importSettingsNote: 'Identifiants, JWT, Turnstile, UA personnalisé, règles d’alerte, CSP et l’indicateur d’index ne sont ni exportés ni importés. L’import écrase les réglages actuels.',
+  importSettingsNote: 'Les identifiants (compte, JWT, Turnstile, Telegram/SMTP, webhook, Cloudflare, mot de passe d’app), UA/code personnalisé, règles d’alerte, CSP et l’indicateur d’index ne sont ni exportés ni importés ; ressaisissez-les après migration. L’import écrase les réglages actuels.',
   serversExported: 'Serveurs exportés avec succès',
   serversExportFailed: 'Échec de l’exportation des serveurs',
   serversImported: 'Serveurs importés avec succès',
@@ -593,4 +593,6 @@ export default {
   colorPresetSakura: 'Rose cerisier',
   colorPresetForest: 'Vert forêt',
   colorPresetGraphite: 'Graphite',
+  themeConfig: 'Configuration du thème',
+  home: 'Accueil'
 }

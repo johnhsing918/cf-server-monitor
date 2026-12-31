@@ -510,7 +510,7 @@ export default {
   exportServers: '匯出',
   importServers: '匯入',
   settingsImported: '站點與外觀設定已匯入（站點/外觀）',
-  importSettingsNote: '帳號密碼、JWT、Turnstile、自訂 UA、告警規則、CSP、索引標記不參與匯出匯入；匯入會覆蓋目前站點設定。',
+  importSettingsNote: '帳號密碼、JWT、Turnstile、Telegram/SMTP、webhook、Cloudflare、App 口令等憑證，以及自訂 UA/程式碼、告警規則、CSP、索引標記不參與匯出匯入；遷移後需重新填寫憑證。匯入會覆蓋目前站點設定。',
   serversExported: '伺服器匯出成功',
   serversExportFailed: '伺服器匯出失敗',
   serversImported: '伺服器匯入成功',
@@ -593,4 +593,6 @@ export default {
   colorPresetSakura: '櫻花粉',
   colorPresetForest: '森林綠',
   colorPresetGraphite: '石墨灰',
+  themeConfig: '主題設定',
+  home: '首頁'
 }

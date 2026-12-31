@@ -1,6 +1,7 @@
 const ALGORITHM = { name: 'HMAC', hash: 'SHA-256' };
 import { verifyPasswordHash } from '../utils/common.js';
-import { isValidJwtSecret } from '../utils/settings.js';
+import { isValidJwtSecret, isAppPasswordHash, normalizeTokenVersion, APP_PASSWORD_HASH_PREFIX } from '../utils/settings.js';
+import { constantTimeEqual, deriveSecret, sha256Hex } from '../utils/security.js';
 
 export const AUTH_COOKIE_NAME = 'cfsm_auth';
 // 与登录态同步出现的标记 cookie，供 Cloudflare 安全规则放行已登录用户使用。
@@ -15,10 +16,21 @@ async function generateKeyFromSecret(secret) {
   return await crypto.subtle.importKey('raw', keyData, ALGORITHM, false, ['sign', 'verify']);
 }
 
+function base64UrlEncode(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+}
+function base64UrlDecode(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value) || value.length > 4096) return null;
+  try {
+    const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4);
+    return new Uint8Array(atob(padded).split('').map(c => c.charCodeAt(0)));
+  } catch (_) { return null; }
+}
+
 async function signJwt(payload, secret) {
   const header = { alg: 'HS256', typ: 'JWT' };
-  const encodedHeader = btoa(JSON.stringify(header)).replace(/=/g, '');
-  const encodedPayload = btoa(JSON.stringify(payload)).replace(/=/g, '');
+  const encodedHeader = base64UrlEncode(new TextEncoder().encode(JSON.stringify(header)));
+  const encodedPayload = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)));
   
   const data = `${encodedHeader}.${encodedPayload}`;
   const key = await generateKeyFromSecret(secret);
@@ -27,53 +39,56 @@ async function signJwt(payload, secret) {
   const dataBytes = encoder.encode(data);
   const signature = await crypto.subtle.sign(ALGORITHM, key, dataBytes);
   
-  const encodedSignature = btoa(String.fromCharCode(...new Uint8Array(signature))).replace(/=/g, '');
+  const encodedSignature = base64UrlEncode(new Uint8Array(signature));
   
   return `${encodedHeader}.${encodedPayload}.${encodedSignature}`;
 }
 
-async function verifyJwt(token, secret) {
+async function verifyJwt(token, secret, sys) {
   try {
+    if (typeof token !== 'string' || token.length > 4096) return null;
     const parts = token.split('.');
-    if (parts.length !== 3) {
-      return null;
-    }
-    
+    if (parts.length !== 3) return null;
     const [encodedHeader, encodedPayload, encodedSignature] = parts;
-    
+    const headerBytes = base64UrlDecode(encodedHeader);
+    const payloadBytes = base64UrlDecode(encodedPayload);
+    const signatureBytes = base64UrlDecode(encodedSignature);
+    if (!headerBytes || !payloadBytes || !signatureBytes || signatureBytes.length !== 32) return null;
+    const header = JSON.parse(new TextDecoder().decode(headerBytes));
+    if (header.alg !== 'HS256' || header.typ !== 'JWT') return null;
     const key = await generateKeyFromSecret(secret);
-    
-    const data = `${encodedHeader}.${encodedPayload}`;
-    const encoder = new TextEncoder();
-    const dataBytes = encoder.encode(data);
-    
-    const signatureBytes = new Uint8Array(atob(encodedSignature).split('').map(c => c.charCodeAt(0)));
-    
+    const dataBytes = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
     const isValid = await crypto.subtle.verify(ALGORITHM, key, signatureBytes, dataBytes);
-    
-    if (!isValid) {
-      return null;
-    }
-    
-    const payload = JSON.parse(atob(encodedPayload));
-    
-    if (payload.exp && Date.now() > payload.exp * 1000) {
-      return null;
-    }
-    
+    if (!isValid) return null;
+    const payload = JSON.parse(new TextDecoder().decode(payloadBytes));
+    const now = Math.floor(Date.now() / 1000);
+    if (payload.sub !== 'admin') return null;
+    if (!Number.isInteger(payload.exp) || !Number.isInteger(payload.iat)) return null;
+    if (payload.exp <= now) return null;
+    if (payload.iat > now + 60) return null;
+    if (payload.exp - payload.iat > AUTH_COOKIE_MAX_AGE + 60) return null;
+    if (payload.nbf !== undefined && (!Number.isInteger(payload.nbf) || payload.nbf > now + 60)) return null;
+    // Revocation: token_version in settings. Legacy tokens carry no ver and are
+    // only accepted while the version is still the initial 1; bumping the
+    // version (logout / password change / revoke action) kills them too.
+    const currentVersion = Number(normalizeTokenVersion(sys?.token_version));
+    const tokenVersion = payload.ver === undefined ? 1 : payload.ver;
+    if (!Number.isInteger(tokenVersion) || tokenVersion !== currentVersion) return null;
     return payload;
-  } catch (e) {
-    console.error('JWT verification error:', e);
+  } catch (_) {
     return null;
   }
 }
 
 function getJwtSecret(env, sys) {
-  if (isValidJwtSecret(sys?.jwt_secret)) {
-    return sys.jwt_secret;
-  }
-
-  const fallback = env.API_SECRET || 'default_jwt_secret_for_server_monitor';
+  if (isValidJwtSecret(env?.JWT_SECRET)) return env.JWT_SECRET;
+  if (isValidJwtSecret(sys?.jwt_secret)) return sys.jwt_secret;
+  // Domain-separated derivation: the agent/API root secret is never used raw
+  // as the JWT signing key for newly issued tokens.
+  return deriveSecret(env?.API_SECRET || '', 'jwt') || 'default_jwt_secret_for_server_monitor'.padEnd(32, 'x');
+}
+function legacyJwtSecret(env) {
+  const fallback = env?.API_SECRET || 'default_jwt_secret_for_server_monitor';
   return fallback.padEnd(32, 'x').substring(0, 64);
 }
 
@@ -103,8 +118,13 @@ async function verifyToken(token, env, sys) {
   const secret = getJwtSecret(env, sys);
 
   try {
-    const payload = await verifyJwt(token, secret);
-    return payload !== null;
+    if (await verifyJwt(token, secret, sys)) return true;
+    // Compat: tokens issued before secret-splitting when no jwt_secret was
+    // persisted yet. Only tried when the primary key is the derived one.
+    if (!isValidJwtSecret(env?.JWT_SECRET) && !isValidJwtSecret(sys?.jwt_secret)) {
+      return Boolean(await verifyJwt(token, legacyJwtSecret(env), sys));
+    }
+    return false;
   } catch (e) {
     console.error('Auth check error:', e);
     return false;
@@ -112,10 +132,14 @@ async function verifyToken(token, env, sys) {
 }
 
 export async function generateToken(env, sys) {
+  const now = Math.floor(Date.now() / 1000);
   const payload = {
     sub: 'admin',
-    iat: Math.floor(Date.now() / 1000),
-    exp: Math.floor(Date.now() / 1000) + 604800
+    iat: now,
+    nbf: now,
+    exp: now + AUTH_COOKIE_MAX_AGE,
+    ver: Number(normalizeTokenVersion(sys?.token_version)),
+    jti: crypto.randomUUID()
   };
 
   const secret = getJwtSecret(env, sys);
@@ -182,53 +206,56 @@ export function buildClearUaCookie(request) {
 // 不参与后台管理鉴权，避免把「能看」变成「能改」。
 export const APP_PASSWORD_HEADER = 'X-App-Password';
 
-// 常量时间比较，避免通过响应耗时逐位试探口令。
-function constantTimeEquals(a, b) {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
+export function hashAppPassword(plaintext) {
+  return APP_PASSWORD_HASH_PREFIX + sha256Hex(String(plaintext));
 }
-
 export function hasAppPasswordAccess(request, sys) {
   const expected = String(sys?.app_password ?? '');
   if (!expected) return false;
   const provided = String(request?.headers?.get(APP_PASSWORD_HEADER) ?? '').trim();
-  if (!provided) return false;
-  return constantTimeEquals(provided, expected);
+  if (!provided || provided.length > 128) return false;
+  if (isAppPasswordHash(expected)) {
+    return constantTimeEqual(hashAppPassword(provided), expected);
+  }
+  // Legacy plaintext stored value (pre-v81); still constant-time.
+  return constantTimeEqual(provided, expected);
 }
+
+// A real PBKDF2 hash of a random-looking string, used to keep response time
+// uniform when the username is wrong or no password is configured yet.
+const DUMMY_PASSWORD_HASH = 'pbkdf2_sha256$100000$00000000000000000000000000000000$' +
+  '0000000000000000000000000000000000000000000000000000000000000000';
 
 export async function validateCredentials(username, password, env, sys) {
   try {
+    if (typeof username !== 'string' || typeof password !== 'string' ||
+        username.length === 0 || username.length > 128 ||
+        password.length === 0 || password.length > 256) {
+      await verifyPasswordHash(String(password || '').slice(0, 256), DUMMY_PASSWORD_HASH);
+      return { valid: false, needsPasswordUpgrade: false };
+    }
     const validUsername = (sys && sys.username && sys.username.length > 0)
       ? sys.username
       : (typeof env.API_USER_NAME === 'string' && env.API_USER_NAME.length > 0)
         ? env.API_USER_NAME
         : 'admin';
+    const usernameOk = constantTimeEqual(username, validUsername);
 
     if (sys && sys.password && sys.password.length > 0) {
-      if (username !== validUsername) {
-        return { valid: false, needsPasswordUpgrade: false };
-      }
-
       const result = await verifyPasswordHash(password, sys.password);
       return {
-        valid: result.valid,
-        needsPasswordUpgrade: result.needsRehash === true
+        valid: usernameOk && result.valid,
+        needsPasswordUpgrade: usernameOk && result.needsRehash === true
       };
     }
 
-    const valid = (
-      typeof env.API_SECRET === 'string' &&
-      env.API_SECRET.length > 0 &&
-      username === validUsername &&
-      password === env.API_SECRET
-    );
+    await verifyPasswordHash(password, DUMMY_PASSWORD_HASH);
+    const valid = usernameOk &&
+      typeof env.API_SECRET === 'string' && env.API_SECRET.length > 0 &&
+      constantTimeEqual(password, env.API_SECRET);
     return { valid, needsPasswordUpgrade: false };
   } catch (e) {
-    console.error('Credential validation error:', e);
+    console.error('Credential validation error:', e?.message || e);
     return { valid: false, needsPasswordUpgrade: false };
   }
 }

@@ -10,7 +10,8 @@ import { isValidThemeOptions, loadSettings, loadSiteSettings, loadAppearanceOpti
 import { omitNullLossProbeFields } from './handlers/dashboard.js';
 import { checkAuth, hasAppPasswordAccess, simpleAuthResponse } from './middleware/auth.js';
 import { getServerDetail, getMetricsHistoryCache, setMetricsHistoryCache, getCacheDuration } from './utils/cache.js';
-import { AppError, createSuccessResponse, createUnauthorizedResponse, createBadRequestResponse, createNotFoundResponse, createErrorResponse } from './utils/errors.js';
+import { AppError, createSuccessResponse, createUnauthorizedResponse, createBadRequestResponse, createNotFoundResponse, createErrorResponse, createPayloadTooLargeResponse, createMethodNotAllowedResponse } from './utils/errors.js';
+import { applySecurityHeaders, deriveSecret, memoryRateLimit, memoryRatePeek, clientIp, tooManyRequestsResponse, readJsonLimited, BodyTooLargeError, sha256Hex } from './utils/security.js';
 import { verifyTurnstileToken } from './utils/common.js';
 import { getCorsAllowedOrigins, createOptionsResponse, applyCors } from './utils/cors.js';
 import { getRemoteVersion } from './utils/version.js';
@@ -29,6 +30,8 @@ import { MetricsBroadcaster as _MetricsBroadcaster }
 
 export class MetricsBroadcaster extends _MetricsBroadcaster {}
 
+let scheduledMinuteSeen = -1;
+
 function cleanThemeAssetResponse(response) {
   const headers = new Headers(response.headers);
   headers.delete('X-CFSM-Theme-Asset');
@@ -40,8 +43,8 @@ function cleanThemeAssetResponse(response) {
 }
 
 async function getEncryptionKey(env, sys) {
-  let secret = (sys && sys.jwt_secret) || env.TURNSTILE_SECRET_KEY || env.API_SECRET || 'default_secret_key_for_turnstile_encryption';
-  secret += '_turnstile';
+  const root = (sys && sys.jwt_secret) || env.TURNSTILE_SECRET_KEY || env.API_SECRET || '';
+  const secret = deriveSecret(root, 'turnstile-cookie') || 'default_secret_key_for_turnstile_encryption';
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
   const keyMaterial = await crypto.subtle.importKey(
     'raw',
@@ -95,7 +98,10 @@ async function isTurnstileVerified(request, env, sys) {
   
   try {
     const decrypted = await decryptTurnstileData(verifiedHeader, env, sys);
-    return decrypted && decrypted.expires && Date.now() < decrypted.expires * 1000;
+    if (!decrypted || !decrypted.expires || Date.now() >= decrypted.expires * 1000) return false;
+    if (decrypted.expires - Math.floor(Date.now() / 1000) > 3600) return false;
+    if (decrypted.ip && decrypted.ip !== sha256Hex(clientIp(request)).slice(0, 16)) return false;
+    return true;
   } catch {
     return false;
   }
@@ -204,8 +210,15 @@ export default {
           for (let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
           const headers = new Headers({'Content-Type': list[0].content_type || 'application/octet-stream','X-Content-Type-Options':'nosniff','Accept-Ranges':'bytes','Cache-Control':(path.startsWith('/static/')||url.searchParams.has('v'))?'public, max-age=31536000, immutable':'public, max-age=86400'});
           const range = request.headers.get('Range');
-          const m = range && range.match(/bytes=(\d+)-(\d*)/);
-          if (m) { const s=+m[1], e=m[2]?Math.min(+m[2],bytes.length-1):bytes.length-1;
+          const m = range && range.match(/^bytes=(\d*)-(\d*)$/);
+          if (m && (m[1] || m[2])) {
+            let s, e;
+            if (!m[1]) { const suffix = Math.min(+m[2], bytes.length); s = bytes.length - suffix; e = bytes.length - 1; }
+            else { s = +m[1]; e = m[2] ? Math.min(+m[2], bytes.length - 1) : bytes.length - 1; }
+            if (s > e || s >= bytes.length) {
+              headers.set('Content-Range', `bytes */${bytes.length}`);
+              return new Response(null, { status: 416, headers });
+            }
             headers.set('Content-Range',`bytes ${s}-${e}/${bytes.length}`); headers.set('Content-Length',String(e-s+1));
             return new Response(method==='HEAD'?null:bytes.slice(s,e+1),{status:206,headers}); }
           headers.set('Content-Length',String(bytes.length));
@@ -274,9 +287,21 @@ export default {
       '/api/ws',
     ];
 
+    if (/%2e|%5c|\\/i.test(url.pathname) || path.includes('..')) {
+      return applySecurityHeaders(applyCors(createNotFoundResponse(), request, corsAllowedOrigins), { noStore: true });
+    }
     const isApiRequest = path.startsWith('/api/') || path.startsWith('/admin/api');
-    if (path === '/api/config' || path === '/api/theme_options' || path === '/clearHistory') {
+    if (isApiRequest || path === '/update' || path === '/clearHistory' || path === '/updateDatabase') {
       await initDatabase(env.DB);
+    }
+    // Public API rate limit (per IP, generous for dashboard polling) and
+    // app-password failure gate.
+    if (isApiRequest && path !== '/api/ws') {
+      const limit = path === '/api/history/all' ? 120 : 600;
+      const rl = memoryRateLimit(`api:${clientIp(request)}:${path}`, limit, 60000);
+      if (!rl.allowed) {
+        return applySecurityHeaders(applyCors(tooManyRequestsResponse(rl.retryAfterSeconds), request, corsAllowedOrigins), { noStore: true });
+      }
     }
 
     // /api/config 在不带 X-Turnstile-Token 且不带 X-Turnstile-Verified 时仍然 bypass（用于初始化判断是否需要验证），
@@ -289,6 +314,16 @@ export default {
 
     let setTurnstileVerified = false;
     let sys = null;
+    if (isApiRequest && request.headers.get('X-App-Password')) {
+      sys = await loadSiteSettings(env.DB);
+      if (sys.app_password && !hasAppPasswordAccess(request, sys)) {
+        const failKey = `app-password-fail:${clientIp(request)}`;
+        const rl = memoryRateLimit(failKey, 20, 15 * 60000);
+        if (!rl.allowed) {
+          return applySecurityHeaders(applyCors(tooManyRequestsResponse(rl.retryAfterSeconds), request, corsAllowedOrigins), { noStore: true });
+        }
+      }
+    }
 
     if (isApiRequest && !isTurnstileBypassed(path)) {
       sys = await loadSiteSettings(env.DB);
@@ -331,6 +366,10 @@ export default {
       { method: 'POST', path: '/update', handler: () => handleUpdate(request, env, ctx) },
       { method: 'GET', path: '/update', handler: () => handleUpdateWebSocketUpgrade(request, env) },
       { method: 'GET', path: '/__do/health', handler: async () => {
+        await ensureSiteSettings();
+        if (!await checkAuth(request, env, sys) && !hasAppPasswordAccess(request, sys)) {
+          return simpleAuthResponse();
+        }
         if (!env.METRICS_BROADCASTER) {
           return createSuccessResponse({ ok: false, reason: 'DO not bound' });
         }
@@ -355,7 +394,7 @@ export default {
           if (setTurnstileVerified) {
             verified = true;
             const expires = Math.floor(Date.now() / 1000) + 3600;
-            const cookieData = { expires, verified: true, timestamp: Date.now() };
+            const cookieData = { expires, verified: true, timestamp: Date.now(), ip: sha256Hex(clientIp(request)).slice(0, 16) };
             turnstileVerified = await encryptTurnstileData(cookieData, env, sys);
           }
         }
@@ -364,7 +403,7 @@ export default {
         const remoteVersion = isLoggedIn ? await getRemoteVersion() : null;
 
         return createSuccessResponse({
-          version: CURRENT_VERSION, koala_version: 'v80',
+          version: CURRENT_VERSION, koala_version: 'v81',
           ...(isLoggedIn ? {
             last_workers_version: remoteVersion?.workers || null,
             last_agent_version: remoteVersion?.agent || null
@@ -422,8 +461,9 @@ export default {
 
         let data;
         try {
-          data = await request.json();
-        } catch (_) {
+          data = await readJsonLimited(request, 65536);
+        } catch (e) {
+          if (e instanceof BodyTooLargeError) return createPayloadTooLargeResponse();
           return createBadRequestResponse('invalidJson');
         }
 
@@ -453,6 +493,9 @@ export default {
       { method: 'GET', path: '/api/history/all', handler: async () => {
         await ensureSiteSettings();
         const id = url.searchParams.get('id');
+        if (!id || id.length > 64 || !/^[A-Za-z0-9._:-]+$/.test(id)) {
+          return createBadRequestResponse('invalidServerId');
+        }
         const hours = parseFloat(url.searchParams.get('hours') || '24');
         const allColumns = HISTORY_ALL_QUERY_COLUMNS.join(', ');
         // 后续版本可以删掉region 字段，用于升级数据库提示
@@ -489,78 +532,77 @@ export default {
           return response;
         }
 
-        if (setTurnstileVerified) {
-          const finalHeaders = new Headers(response.headers);
-          finalHeaders.set('Access-Control-Allow-Origin', request.headers.get('Origin') || '');
-          finalHeaders.set('Access-Control-Allow-Credentials', 'true');
-          finalHeaders.set('Vary', 'Origin');
-
-          return new Response(response.body, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: finalHeaders
-          });
-        }
-
-        return applyCors(response, request, corsAllowedOrigins);
+        const isApi = path.startsWith('/api/') || path.startsWith('/admin/api') ||
+          path === '/update' || path === '/clearHistory' || path === '/updateDatabase';
+        return applySecurityHeaders(applyCors(response, request, corsAllowedOrigins),
+          { noStore: isApi });
       }
     }
 
-    // v79 audit#2: unknown API / file-like paths 404 JSON; only SPA routes serve frontend
-    if (path.startsWith('/api/') || path.startsWith('/admin/api') || /\.[a-z0-9]{1,8}$/i.test(path) || !(path==='/'||path==='/admin'||/^\/server\/[^/]+$/.test(path))) { // v80 #10 SPA only known routes
-      return applyCors(createNotFoundResponse(), request, corsAllowedOrigins);
+    const knownPathMethods = routes.filter(r => r.path === path).map(r => r.method);
+    if (knownPathMethods.length) {
+      return applySecurityHeaders(
+        applyCors(createMethodNotAllowedResponse(knownPathMethods), request, corsAllowedOrigins),
+        { noStore: true });
+    }
+    if (path.startsWith('/api/') || path.startsWith('/admin/api') || /\.[a-z0-9]{1,8}$/i.test(path) || !(path==='/'||path==='/admin'||/^\/server\/[^/]+$/.test(path))) {
+      return applySecurityHeaders(applyCors(createNotFoundResponse(), request, corsAllowedOrigins), { noStore: true });
+    }
+    if (method !== 'GET' && method !== 'HEAD') {
+      return applySecurityHeaders(
+        applyCors(createMethodNotAllowedResponse(['GET', 'HEAD']), request, corsAllowedOrigins),
+        { noStore: true });
     }
     const fullSettings = await loadSettings(env.DB);
     const frontendResponse = await serveFrontend(request, env, fullSettings);
-    return applyCors(frontendResponse, request, corsAllowedOrigins);
+    return applySecurityHeaders(applyCors(frontendResponse, request, corsAllowedOrigins));
   },
 
   async scheduled(event, env, ctx) {
-    const cron = event.cron;
-    debug(`[Cron] 定时任务触发: ${cron}`);
-
-    const now = new Date();
+    // Unified cron (v81 #4): a single */1 trigger drives everything.
+    // Any legacy extra trigger (e.g. hourly from an old deploy) is treated
+    // as the same minute job and deduped, never double-run.
+    const now = new Date(event?.scheduledTime || Date.now());
     const day = now.getUTCDay();
     const hour = now.getUTCHours();
     const minute = now.getUTCMinutes();
-    
-    if (cron === '*/1 * * * *') {
-      if (day === 0 && hour === 0 && minute < 5) {
-        debug('[Cron] 每周日0:00-0:05表轮换期间，跳过离线节点检测');
-      } else {
-        // 两项检测共用本轮设置，避免偶数分钟再次强制刷新。
-        const siteSettings = await loadSiteSettings(env.DB, {
-          forceRefresh: !!env.METRICS_BROADCASTER && minute % 2 === 0
-        });
-        debug('[Cron] 开始执行离线节点检测');
-        await checkOfflineNodes(env.DB, { siteSettings });
-        debug('[Cron] 离线节点检测完成');
-        debug('[Cron] 开始执行资源负载告警检测');
-        await checkResourceAlerts(env, { siteSettings });
-        debug('[Cron] 资源负载告警检测完成');
-      }
-      if (minute === 0) {
-        if (day === 0 && hour === 0) await weeklyCleanup(env.DB);
-        await checkExpiringServers(env.DB, { scheduled: true, now: now.getTime() });
-      }
-    } else if (cron === '0 * * * *') {
-      if (day === 0 && hour === 0) {
-        debug('[Cron] 开始执行每周数据清理任务（表轮换）');
-        await weeklyCleanup(env.DB);
-        debug('[Cron] 每周数据清理任务完成');
-      }
-      debug('[Cron] 检查是否到达服务器到期检测时间');
-      await checkExpiringServers(env.DB, { scheduled: true, now: now.getTime() });
-    }else if(env.DEBUG == 1){
-      if (cron === '0 0 * * 0') {
-        debug('[Cron DEBUG] 开始执行每周数据清理任务（表轮换）');
-        await weeklyCleanup(env.DB);
-        debug('[Cron DEBUG] 每周数据清理任务完成');
-      } else if (cron === '0 12 * * *') {
-        debug('[Cron DEBUG] 开始执行服务器到期检测');
-        await checkExpiringServers(env.DB);
-        debug('[Cron DEBUG] 服务器到期检测完成');
-      }
+    const minuteKey = Math.floor(now.getTime() / 60000);
+    // Dedupe only real scheduler deliveries (they carry scheduledTime).
+    if (event?.scheduledTime) {
+      if (scheduledMinuteSeen === minuteKey) return;
+      scheduledMinuteSeen = minuteKey;
     }
+    debug(`[Cron] 定时任务触发: ${event?.cron} @ ${now.toISOString()}`);
+
+    const errors = [];
+    const run = async (name, fn) => {
+      try { await fn(); } catch (e) {
+        errors.push(name);
+        console.error(`[Cron] ${name} failed:`, e?.message || e);
+      }
+    };
+
+    if (minute === 0) {
+      // Weekly rotation with catch-up: weeklyCleanup is idempotent per week
+      // and rotates late if Sunday 00:00 was missed.
+      await run('weeklyCleanup', () =>
+        weeklyCleanup(env.DB, { now: now.getTime(), force: day === 0 && hour === 0 }));
+    }
+
+    if (day === 0 && hour === 0 && minute < 5) {
+      debug('[Cron] 每周日0:00-0:05表轮换期间，跳过离线节点检测');
+    } else {
+      const siteSettings = await loadSiteSettings(env.DB, {
+        forceRefresh: !!env.METRICS_BROADCASTER && minute % 2 === 0
+      });
+      await run('checkOfflineNodes', () => checkOfflineNodes(env.DB, { siteSettings }));
+      await run('checkResourceAlerts', () => checkResourceAlerts(env, { siteSettings }));
+    }
+
+    if (minute === 0) {
+      await run('checkExpiringServers', () =>
+        checkExpiringServers(env.DB, { scheduled: true, now: now.getTime() }));
+    }
+    if (errors.length) debug('[Cron] 本轮失败任务:', errors.join(','));
   }
 };

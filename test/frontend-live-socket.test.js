@@ -35,6 +35,8 @@ class FakeWebSocket {
 
 test('frontend WebSocket closes at its lifetime limit without reconnecting', async () => {
   const vite = await createServer({
+    configFile: false,
+    root: new URL('..', import.meta.url).pathname,
     appType: 'custom',
     logLevel: 'silent',
     server: { middlewareMode: true }

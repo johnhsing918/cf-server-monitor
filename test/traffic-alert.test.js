@@ -248,7 +248,7 @@ test('未配置通知渠道：不发也不写', async () => {
   assert.equal(writes.length, 0);
 });
 
-test('meta.changes=0（并发被抢先写）：发送后不刷新缓存', async () => {
+test('meta.changes=0（并发被抢先写）：claim 失败不发送也不刷新缓存', async () => {
   const used = 820 * GB;
   const { patches, fetchCalls: f } = await run(
     makeServer(),
@@ -256,6 +256,6 @@ test('meta.changes=0（并发被抢先写）：发送后不刷新缓存', async 
     makeSiteSettings({ traffic_alert_threshold: '80' }),
     { changes: 0 }
   );
-  assert.equal(f, 1, '先通知仍会发出');
+  assert.equal(f, 0, 'v81 claim-first：CAS 抢占失败不发通知，避免并发重复发送');
   assert.equal(patches.length, 0, 'changes=0 不刷缓存');
 });

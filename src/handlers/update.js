@@ -1,6 +1,8 @@
 import { saveMetricsHistory } from '../database/schema.js';
 import { getServerDetail, clearServerDetailCache, patchServerDetailCache } from '../utils/cache.js';
 import { evaluateTrafficAlert } from '../services/notification.js';
+import { sanitizeMetrics } from '../utils/metrics.js';
+import { verifyAgentSecret, readJsonLimited, BodyTooLargeError, memoryRateLimit, memoryRatePeek, clientIp, tooManyRequestsResponse } from '../utils/security.js';
 import {
   DISK_IO_FIELD_TO_COLUMN,
   DISK_IO_METRIC_FIELDS,
@@ -74,10 +76,18 @@ let flushDueAt = 0;
 let resolveFlushingPromise = null;
 let frontendSubscriberSnapshot = { checkedAt: 0, count: 0 };
 
+export const SAMPLE_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
+export const SAMPLE_MAX_FUTURE_MS = 5 * 60 * 1000;
 function normalizeTimestamp(value, fallback = Date.now()) {
   const ts = Number(value);
   if (!Number.isFinite(ts) || ts <= 0) return fallback;
-  return ts < 10000000000 ? ts * 1000 : ts;
+  const ms = ts < 10000000000 ? ts * 1000 : ts;
+  const now = Date.now();
+  if (ms > now + SAMPLE_MAX_FUTURE_MS) return now;
+  return ms;
+}
+function isSampleTimestampInRange(ts, now = Date.now()) {
+  return ts >= now - SAMPLE_MAX_AGE_MS && ts <= now + SAMPLE_MAX_FUTURE_MS;
 }
 
 export function normalizeAgentVersion(value) {
@@ -90,13 +100,6 @@ export function normalizeAgentVersion(value) {
 
 function logUpdateBadRequest(reason, details = {}) {
   console.warn('[Update] 400 Bad Request:', reason, details);
-}
-
-function getDeclaredContentLength(request) {
-  const raw = request.headers.get('Content-Length');
-  if (!raw) return null;
-  const length = Number(raw);
-  return Number.isFinite(length) && length >= 0 ? length : null;
 }
 
 function createPayloadTooLargeResponse() {
@@ -161,13 +164,14 @@ export function normalizeMetricSamples(data) {
     const metrics = item.metrics || item.data || item.payload || item;
     if (!metrics || typeof metrics !== 'object') return null;
     const ts = normalizeTimestamp(item.ts ?? item.timestamp ?? metrics.timestamp, now);
-    return { ts, metrics };
+    if (!isSampleTimestampInRange(ts, now)) return null;
+    return { ts, metrics: sanitizeMetrics(metrics) };
   }).filter(Boolean);
 
   if (samples.length === 0 && data.metrics && typeof data.metrics === 'object') {
     samples.push({
       ts: normalizeTimestamp(data.metrics.timestamp, now),
-      metrics: data.metrics
+      metrics: sanitizeMetrics(data.metrics)
     });
   }
 
@@ -603,32 +607,34 @@ export async function handleUpdate(request, env, ctx) {
 
 async function handleUpdateCore(request, env, ctx, discovery, authState = null) {
   try {
-    // 必须在 request.json() 之前：超大 body 的解析本身就可能耗尽 Worker CPU。
-    // 注意这是防呆而非硬上限：chunked 或缺少 Content-Length 的请求会跳过该检查。
-    const declaredLength = getDeclaredContentLength(request);
-    if (declaredLength !== null && declaredLength > UPDATE_MAX_REQUEST_BYTES) {
-      console.warn('[Update] 413 Payload too large:', {
-        content_length: declaredLength,
-        limit: UPDATE_MAX_REQUEST_BYTES
-      });
-      return createPayloadTooLargeResponse();
+    const failKey = `update-fail:${clientIp(request)}`;
+    if (!memoryRatePeek(failKey, 60).allowed) return tooManyRequestsResponse(60);
+    let data;
+    try {
+      data = await readJsonLimited(request, UPDATE_MAX_REQUEST_BYTES);
+    } catch (e) {
+      if (e instanceof BodyTooLargeError) return createPayloadTooLargeResponse();
+      return createBadRequestResponse('invalidJson');
     }
-
-    const data = await request.json();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return createBadRequestResponse('invalidPayload');
+    }
     const { id: requestedId, secret } = data;
+    const normalizedRequestId = typeof requestedId === 'string' ? requestedId.trim().slice(0, 64) : '';
 
-    if (secret !== env.API_SECRET) {
+    // Per-server secret needs the server row; legacy global secret is checked
+    // first so existing agents and auto-discovery keep working unchanged.
+    let serverDetail = normalizedRequestId
+      ? await getServerDetail(env.DB, normalizedRequestId, true)
+      : null;
+    if (!verifyAgentSecret(env, serverDetail?.id || normalizedRequestId, secret)) {
+      memoryRateLimit(failKey, 60, 60 * 1000);
       return createUnauthorizedResponse('Invalid secret');
     }
     if (authState) authState.ok = true;
 
     let regionCode = request.cf?.country || request.headers?.get('cf-ipcountry') || '';
     const agentVersion = normalizeAgentVersion(request.headers.get('X-Agent-Version'));
-
-    const normalizedRequestId = typeof requestedId === 'string' ? requestedId.trim() : '';
-    let serverDetail = normalizedRequestId
-      ? await getServerDetail(env.DB, normalizedRequestId, true)
-      : null;
 
     // 仅在 id 为空时尝试自动建号：已有 id 但查不到仍走 404，避免删除后被自动复活。
     if (!serverDetail && !normalizedRequestId) {
@@ -825,7 +831,7 @@ function isWebSocketUpgradeRequest(request) {
   return !!upgradeHeader && upgradeHeader.toLowerCase() === 'websocket';
 }
 
-async function forwardWebSocketUpgrade(request, env, internalPath, logPrefix) {
+async function forwardWebSocketUpgrade(request, env, internalPath, logPrefix, extraHeaders = {}) {
   if (!env || !env.METRICS_BROADCASTER) {
     return new Response(JSON.stringify({ error: 'WebSocket not enabled', code: 503 }), {
       status: 503,
@@ -845,6 +851,8 @@ async function forwardWebSocketUpgrade(request, env, internalPath, logPrefix) {
     const realOrigin = new URL(request.url).origin;
     const headers = new Headers(request.headers);
     headers.set('X-Real-Origin', realOrigin);
+    for (const [k, v] of Object.entries(extraHeaders)) headers.set(k, v);
+    headers.delete('X-App-Password');
     if (request.cf?.country && !headers.get('cf-ipcountry')) {
       headers.set('cf-ipcountry', request.cf.country);
     }
@@ -865,18 +873,29 @@ async function forwardWebSocketUpgrade(request, env, internalPath, logPrefix) {
 
 export async function handleWebSocketUpgrade(request, env) {
   const settings = await loadSiteSettings(env.DB, { forceRefresh: true });
-  // 私有站点的实时订阅：登录态或第三方 App 口令任一通过即可。
-  const authorized = settings?.is_public === 'true'
-    || await checkWebSocketAuth(request, env, settings)
+  const canViewPrivate = await checkWebSocketAuth(request, env, settings)
     || hasAppPasswordAccess(request, settings);
+  const authorized = settings?.is_public === 'true' || canViewPrivate;
   if (!authorized) {
     return new Response(JSON.stringify({ error: 'Unauthorized', code: 401 }), {
       status: 401,
-      headers: { 'Content-Type': 'application/json' }
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
     });
   }
-
-  const response = await forwardWebSocketUpgrade(request, env, '/ws', '[ws]');
+  // Hidden-server scope check for public subscribers (v81 #8).
+  const scope = (new URL(request.url).searchParams.get('subscribe') || 'all').trim().toLowerCase();
+  if (!canViewPrivate && scope !== 'all') {
+    const server = await getServerDetail(env.DB, scope, false).catch(() => null);
+    if (!server) {
+      return new Response(JSON.stringify({ error: 'Not Found', code: 404 }), {
+        status: 404, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+      });
+    }
+  }
+  const response = await forwardWebSocketUpgrade(request, env, '/ws', '[ws]', {
+    'X-CFSM-WS-Private': canViewPrivate ? '1' : '0',
+    'X-CFSM-WS-Ip': clientIp(request)
+  });
   if (response?.status === 101) {
     markFrontendRealtimeActive();
   }

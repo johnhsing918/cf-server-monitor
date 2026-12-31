@@ -63,28 +63,30 @@ test('handleUpdate without Content-Length skips the size guard', async () => {
 });
 
 test('normalizeMetricSamples keeps only the latest samples before processing', () => {
+  const baseSec = Math.floor(Date.now() / 1000) - (UPDATE_MAX_BATCH_SAMPLES + 200);
   const samples = Array.from({ length: UPDATE_MAX_BATCH_SAMPLES + 200 }, (_, index) => ({
-    ts: 1700000000 + index,
+    ts: baseSec + index,
     metrics: { cpu: String(index) }
   }));
 
   const result = normalizeMetricSamples({ samples });
 
   assert.equal(result.length, UPDATE_MAX_BATCH_SAMPLES);
-  assert.equal(result[0].metrics.cpu, String(200));
-  assert.equal(result[result.length - 1].metrics.cpu, String(UPDATE_MAX_BATCH_SAMPLES + 199));
+  assert.equal(result[0].metrics.cpu, 200); // sanitizeMetrics 数值化
+  assert.equal(result[result.length - 1].metrics.cpu, UPDATE_MAX_BATCH_SAMPLES + 199);
 });
 
 test('normalizeMetricSamples keeps the newest samples for out-of-order batches', () => {
   const total = UPDATE_MAX_BATCH_SAMPLES + 200;
+  const baseMs = Date.now() - total;
   const samples = Array.from({ length: total }, (_, index) => ({
-    ts: 1700000000000 + (total - 1 - index),
+    ts: baseMs + (total - 1 - index),
     metrics: { cpu: String(index) }
   }));
 
   const result = normalizeMetricSamples({ samples });
 
   assert.equal(result.length, UPDATE_MAX_BATCH_SAMPLES);
-  assert.equal(result[result.length - 1].ts, 1700000000000 + total - 1);
-  assert.equal(result[0].ts, 1700000000000 + total - UPDATE_MAX_BATCH_SAMPLES);
+  assert.equal(result[result.length - 1].ts, baseMs + total - 1);
+  assert.equal(result[0].ts, baseMs + total - UPDATE_MAX_BATCH_SAMPLES);
 });

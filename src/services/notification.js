@@ -34,6 +34,7 @@ import {
   RESOURCE_ALERT_NOTIFICATION_SOFT_LIMIT
 } from '../utils/config.js';
 import { getNotificationMessages } from './notificationMessages.js';
+import { sanitizeErrorMessage, sha256Hex } from '../utils/security.js';
 
 const RESOURCE_ALERT_STATE_ACTIVE = 'active';
 const RESOURCE_ALERT_STATE_RECOVERED = 'recovered';
@@ -88,7 +89,9 @@ function formatLastReportTime(timestamp, settings = {}) {
 function isExpireNotificationTimeDue(settings = {}, timestamp = Date.now()) {
   const parts = getZonedDateParts(timestamp, settings.notification_timezone);
   if (!parts) return false;
-  return Number(parts.hour) === Number(normalizeExpireNotificationTime(settings.expire_notification_time));
+  // Catch-up: if the hourly cron missed the configured hour, the next run
+  // still sends (dedupe state in checkExpiringServers prevents repeats).
+  return Number(parts.hour) >= Number(normalizeExpireNotificationTime(settings.expire_notification_time));
 }
 
 function getZonedDateSerial(timestamp, timezone) {
@@ -464,24 +467,41 @@ async function evaluateResourceAlertRules(stub, ruleRequests) {
   return resultMap;
 }
 
+const NOTIFICATION_FETCH_TIMEOUT_MS = 8000;
+const inFlightNotifications = new Map();
+
 async function fetchWithRetry(url, options, retries = NOTIFICATION_MAX_RETRIES) {
+  let lastError;
   for (let i = 0; i < retries; i++) {
     try {
-      const response = await fetch(url, options);
+      const response = await fetch(url, {
+        ...options,
+        signal: options?.signal || AbortSignal.timeout(NOTIFICATION_FETCH_TIMEOUT_MS),
+        redirect: 'error'
+      });
       if (response.ok) return response;
-      
+      // Only transient failures are worth retrying; 4xx (except 429) will
+      // fail identically and can trip provider abuse limits.
+      const retryable = response.status === 429 || response.status >= 500;
+      lastError = new Error(`HTTP ${response.status}`);
+      if (!retryable) throw lastError;
       if (i < retries - 1) {
-        await new Promise(resolve => setTimeout(resolve, NOTIFICATION_RETRY_DELAY_MS));
+        const retryAfter = Number(response.headers.get('Retry-After'));
+        const delay = Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(retryAfter * 1000, 10000)
+          : NOTIFICATION_RETRY_DELAY_MS * (i + 1);
+        await new Promise(resolve => setTimeout(resolve, delay));
       }
     } catch (e) {
+      lastError = e;
+      const statusMatch = /^HTTP (\d+)$/.exec(e?.message || '');
+      if (statusMatch && !(Number(statusMatch[1]) === 429 || Number(statusMatch[1]) >= 500)) throw e;
       if (i < retries - 1) {
-        await new Promise(resolve => setTimeout(resolve, NOTIFICATION_RETRY_DELAY_MS));
-      } else {
-        throw e;
+        await new Promise(resolve => setTimeout(resolve, NOTIFICATION_RETRY_DELAY_MS * (i + 1)));
       }
     }
   }
-  throw new Error('Max retries exceeded');
+  throw lastError || new Error('Max retries exceeded');
 }
 
 function stripMarkdown(value) {
@@ -599,6 +619,12 @@ function buildWebhookUrl(settings, context, method) {
   if (!renderedUrl) throw new Error('missing webhook url');
 
   const url = new URL(renderedUrl);
+  if (!['https:', 'http:'].includes(url.protocol)) throw new Error('invalid webhook protocol');
+  const host = url.hostname.toLowerCase();
+  if (host === 'metadata.google.internal' || host === '169.254.169.254' ||
+      host === 'metadata' || host.endsWith('.internal')) {
+    throw new Error('webhook host not allowed');
+  }
   if (method === 'GET') {
     for (const [key, value] of buildWebhookQueryParams(settings, context)) {
       if (!key) continue;
@@ -631,10 +657,15 @@ function buildWebhookBody(settings, context, format) {
 }
 
 async function sendCustomWebhookNotification(settings, context) {
+  // Idempotency-Key lets receivers dedupe our retries.
   const method = normalizeNotificationWebhookMethod(settings.notification_webhook_method);
   const format = normalizeNotificationWebhookFormat(settings.notification_webhook_format);
   const endpoint = buildWebhookUrl(settings, context, method);
   const headers = parseWebhookHeaders(settings.notification_webhook_headers, context);
+  if (!Object.keys(headers).some(k => k.toLowerCase() === 'idempotency-key')) {
+    headers['Idempotency-Key'] = sha256Hex(
+      `${endpoint}|${context.event}|${context.message}|${context.time}`).slice(0, 32);
+  }
   const options = { method, headers };
 
   if (method !== 'GET') {
@@ -858,7 +889,14 @@ export async function evaluateTrafficAlert(env, server, metrics, hooks = {}) {
 
     if (percent < effectivePct) return; // 未达阈值
 
-    // 先发后写
+    // Claim-first (CAS) so concurrent reports cannot double-send; rolled
+    // back below if the send fails so the next report retries.
+    const newStr = JSON.stringify({ u: used, th: effectivePct, lim: limit });
+    const claim = await env.DB.prepare(
+      `UPDATE servers SET traffic_alert_state = ? WHERE id = ? AND COALESCE(traffic_alert_state,'') = ?`
+    ).bind(newStr, server.id, oldStr).run();
+    if (!claim.meta || claim.meta.changes === 0) return;
+    hooks.patchCache?.(server.id, newStr);
     const serverName = server.name || server.id;
     const messages = getNotificationMessages(settings);
     const usage = messages.trafficUsed({
@@ -875,13 +913,13 @@ export async function evaluateTrafficAlert(env, server, metrics, hooks = {}) {
       count: 1,
       message: msg
     });
-    if (err) return; // 失败：不写，下次上报重试
-
-    const newStr = JSON.stringify({ u: used, th: effectivePct, lim: limit });
-    const { meta } = await env.DB.prepare(
-      `UPDATE servers SET traffic_alert_state = ? WHERE id = ? AND COALESCE(traffic_alert_state,'') = ?`
-    ).bind(newStr, server.id, oldStr).run();
-    if (meta && meta.changes > 0) hooks.patchCache?.(server.id, newStr);
+    if (err) {
+      const rollback = await env.DB.prepare(
+        `UPDATE servers SET traffic_alert_state = ? WHERE id = ? AND COALESCE(traffic_alert_state,'') = ?`
+      ).bind(oldStr || null, server.id, newStr).run();
+      if (rollback.meta?.changes > 0) hooks.patchCache?.(server.id, oldStr || null);
+      return;
+    }
   } catch (e) {
     console.error('[traffic-alert] evaluate failed:', e);
   }
@@ -980,7 +1018,8 @@ async function sendSmtpNotification(settings, context, formattedMsg) {
     const { sendMail } = await import('cloudflare-smtp');
     const subject = `${context.emoji || ''} ${context.event || getNotificationMessages(settings).events.notification}`.trim();
     const text = String(formattedMsg || '').replace(/\*/g, '');
-    await withSmtpRetry(() => sendMail(
+    await withSmtpRetry(() => Promise.race([
+      sendMail(
       {
         host: config.host,
         port: config.port,
@@ -991,7 +1030,9 @@ async function sendSmtpNotification(settings, context, formattedMsg) {
         secureTransport: config.secureTransport
       },
       { subject, text }
-    ));
+      ),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('SMTP timeout')), 15000))
+    ]));
     return;
   } catch (e) {
     return `SMTP 邮件通知发送失败: ${e.message}`;
@@ -999,6 +1040,22 @@ async function sendSmtpNotification(settings, context, formattedMsg) {
 }
 
 export async function sendNotification(settings, msg, notificationContext = {}) {
+  const dedupeKey = sha256Hex(JSON.stringify([
+    settings?.notification_webhook_enabled, settings?.notification_webhook_url,
+    settings?.tg_bot_token ? sha256Hex(settings.tg_bot_token) : '',
+    settings?.tg_chat_id, msg, notificationContext?.event || ''
+  ]));
+  const existing = inFlightNotifications.get(dedupeKey);
+  if (existing) return existing;
+  const task = sendNotificationOnce(settings, msg, notificationContext)
+    .then(result => typeof result === 'string' ? sanitizeErrorMessage(result) : result)
+    .catch(e => sanitizeErrorMessage(e?.message || e))
+    .finally(() => inFlightNotifications.delete(dedupeKey));
+  inFlightNotifications.set(dedupeKey, task);
+  return task;
+}
+
+async function sendNotificationOnce(settings, msg, notificationContext = {}) {
   const context = buildNotificationContext(settings || {}, msg, notificationContext);
   const formattedMsg = formatNotificationMessage(settings || {}, msg, context);
   context.notification = formattedMsg;
@@ -1252,30 +1309,45 @@ export async function checkOfflineNodes(db, options = {}) {
     }
 
     const messages = getNotificationMessages(siteSettings);
+    let sendFailed = false;
     if (offlineNodes.length > 0) {
       const nodeList = offlineNodes
         .map(n => `${n.name}  ${messages.lastReport(formatLastReportTime(n.lastReportTime, siteSettings))}`)
         .join('\n');
       const msg = nodeList;
-      await sendNotification(siteSettings, msg, {
+      const err = await sendNotification(siteSettings, msg, {
         event: messages.events.offline,
         emoji: '❌',
         clients: offlineNodes.map(n => n.name),
         count: offlineNodes.length,
         message: nodeList
       });
+      if (err) sendFailed = true;
     }
 
     if (recoveredNodes.length > 0) {
       const nodeList = recoveredNodes.map(n => n.name).join('\n');
       const msg = nodeList;
-      await sendNotification(siteSettings, msg, {
+      const err = await sendNotification(siteSettings, msg, {
         event: messages.events.recovered,
         emoji: '✅',
         clients: recoveredNodes.map(n => n.name),
         count: recoveredNodes.length,
         message: nodeList
       });
+      if (err) sendFailed = true;
+    }
+    if (sendFailed) {
+      // Roll back dedupe state so the next minute retries instead of
+      // silently swallowing the alert.
+      for (const n of offlineNodes) {
+        const srv = servers.find(x => x.name === n.name);
+        if (srv) delete alertState[srv.id];
+      }
+      for (const srv of recoveredNodes) alertState[srv.id] = true;
+      await db.prepare(
+        'INSERT INTO settings (key, value) VALUES ("alert_state", ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+      ).bind(JSON.stringify(alertState)).run();
     }
   } catch (e) {
     console.error('离线检测失败:', e);
@@ -1458,11 +1530,21 @@ export async function checkResourceAlerts(env, options = {}) {
     }
 
     const notificationPayloads = buildResourceAlertNotificationPayloads(alertNodes, recoveredNodes, siteSettings);
+    let resourceSendFailed = false;
     for (const payload of notificationPayloads) {
       const notificationError = await sendNotification(siteSettings, payload.msg, payload.context);
       if (notificationError) {
+        resourceSendFailed = true;
         console.warn('[ResourceAlert] notification failed:', notificationError);
       }
+    }
+    if (resourceSendFailed && (alertNodes.length || recoveredNodes.length)) {
+      for (const { rule, server } of alertNodes) delete alertState[getResourceAlertRuleStateKey(rule, server.id)];
+      for (const { rule, server } of recoveredNodes) {
+        const key = getResourceAlertRuleStateKey(rule, server.id);
+        alertState[key] = { status: RESOURCE_ALERT_STATE_ACTIVE, alertAt: now, lastTriggeredAt: now };
+      }
+      await saveResourceAlertState(db, configSignature, alertState, true);
     }
   } catch (e) {
     console.error('资源负载告警检测失败:', e);
@@ -1519,6 +1601,24 @@ export async function checkExpiringServers(db, options = {}) {
     }
 
     const messages = getNotificationMessages(siteSettings);
+    // Dedupe/catch-up state: one expiry/renewal notice per local date+content,
+    // even if cron fires twice or catches up hours later.
+    let expireClaim = null;
+    if ((renewedServers.length || expiringServers.length) && hasNotificationTarget(siteSettings)) {
+      const parts = getZonedDateParts(now, siteSettings.notification_timezone);
+      const dateKey = parts ? `${parts.year}-${parts.month}-${parts.day}` : String(currentDateSerial);
+      const sig = sha256Hex(JSON.stringify({ renewedServers, expiringServers })).slice(0, 32);
+      try {
+        const row = await db.prepare("SELECT value FROM settings WHERE key = 'expire_notify_state'").first();
+        const prev = row?.value ? JSON.parse(row.value) : null;
+        if (prev?.date === dateKey && prev?.sig === sig) return true;
+        expireClaim = { dateKey, sig, prevValue: row?.value || null };
+        await db.prepare(
+          'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+        ).bind('expire_notify_state', JSON.stringify({ date: dateKey, sig })).run();
+      } catch (_) { expireClaim = null; }
+    }
+    let expireSendFailed = false;
     if (renewedServers.length > 0) {
       clearServersListCache();
 
@@ -1527,14 +1627,15 @@ export async function checkExpiringServers(db, options = {}) {
         const renewalList = renewedServers.map(s => `${s.name}  ${messages.renewedUntil(s.expire_date)}`).join('\n');
         debug(`[Cron] 发送自动续费成功通知: ${renewalList}`);
         try {
-          await sendNotification(siteSettings, renewalList, {
+          const err = await sendNotification(siteSettings, renewalList, {
             event: messages.events.renewed,
             emoji: '✅',
             clients: renewedServers.map(s => s.name),
             count: renewedServers.length,
             message: renewalList
           });
-        } catch (e) {
+          if (err) expireSendFailed = true;
+        } catch (e) { expireSendFailed = true;
           console.error('自动续费成功通知发送失败:', e);
         }
       }
@@ -1545,16 +1646,28 @@ export async function checkExpiringServers(db, options = {}) {
       const msg = serverList;
       debug(`[Cron] 发送到期提醒通知: ${msg}`);
       try {
-        await sendNotification(siteSettings, msg, {
+        const err = await sendNotification(siteSettings, msg, {
           event: messages.events.expiring,
           emoji: '⚠️',
           clients: expiringServers.map(s => s.name),
           count: expiringServers.length,
           message: serverList
         });
+        if (err) expireSendFailed = true;
       } catch (e) {
+        expireSendFailed = true;
         console.error('服务器到期提醒通知发送失败:', e);
       }
+    }
+    if (expireSendFailed && expireClaim) {
+      try {
+        if (expireClaim.prevValue) {
+          await db.prepare('UPDATE settings SET value = ? WHERE key = ?')
+            .bind(expireClaim.prevValue, 'expire_notify_state').run();
+        } else {
+          await db.prepare('DELETE FROM settings WHERE key = ?').bind('expire_notify_state').run();
+        }
+      } catch (_) {}
     }
     return true;
   } catch (e) {

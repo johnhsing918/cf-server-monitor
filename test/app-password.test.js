@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import {
   APP_PASSWORD_MAX_LENGTH,
   APP_PASSWORD_MIN_LENGTH,
@@ -223,7 +224,7 @@ test('save_settings 会校验并落库 app_password，非法长度直接拒绝',
   assert.equal(saved.status, 200);
   const siteWrite = db.writes.find(entry => entry.args[0] === 'site_options');
   assert.ok(siteWrite, 'site_options 未被写入');
-  assert.equal(JSON.parse(siteWrite.args[1]).app_password, APP_PASSWORD);
+  assert.equal(JSON.parse(siteWrite.args[1]).app_password, 'sha256$' + createHash('sha256').update(APP_PASSWORD).digest('hex'), 'v81 起 app_password 以 sha256 哈希落库，不存明文');
 
   const before = db.writes.length;
   const rejected = await handleAdminAPI(

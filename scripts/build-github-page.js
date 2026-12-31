@@ -4,6 +4,7 @@ import fs from 'fs-extra';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parseCspOrigins, buildBackgroundStyle, injectTitle, injectApiBase } from '../src/utils/csp.js';
+import { addSriToHtml } from './sri.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -60,6 +61,9 @@ for (const file of htmlFiles) {
     const bgStyle = buildBackgroundStyle(backgroundImage)
     html = html.replace('</head>', `${bgStyle}\n</head>`);
   }
+
+  // SRI for local script/stylesheet tags (external dynamic exempt, see sri.js)
+  html = addSriToHtml(html, distDir).html;
 
   fs.writeFileSync(filePath, html, 'utf8');
   console.log(`Injected config into ${file}`);

@@ -13,36 +13,68 @@ import {
 
 export const APPEARANCE_FIELDS = ['site_title', 'custom_bg', 'custom_bg_mobile', 'favicon', 'custom_head', 'custom_script', 'csp_static', 'csp_api', 'display_mode', 'preferred_theme', 'default_language', 'theme_options'];
 
-export const SITE_FIELDS = ['auto_discovery', 'is_public', 'show_price', 'show_expire', 'show_tf', 'show_three_net_details', 'wss_report_enabled', 'wss_report_hours', 'frontend_ws_timeout_minutes', 'long_history_points', 'tg_notify', 'tg_bot_token', 'tg_chat_id', 'notification_timezone', 'notification_language', 'expire_notification_time', 'notification_webhook_enabled', 'notification_webhook_url', 'notification_webhook_method', 'notification_webhook_format', 'notification_webhook_headers', 'notification_webhook_body', 'notification_template', 'turnstile_enabled', 'turnstile_login_enabled', 'turnstile_site_key', 'turnstile_secret_key', 'jwt_secret', 'username', 'password', 'cloudflare_account_id', 'cloudflare_token', 'custom_ct', 'custom_cu', 'custom_cm', 'custom_bd', 'node_1', 'node_2', 'node_3', 'node_4', 'custom_ct_name', 'custom_cu_name', 'custom_cm_name', 'custom_bd_name', 'node_1_name', 'node_2_name', 'node_3_name', 'node_4_name', 'expire_reminder', 'resource_alert_rules', 'traffic_alert_threshold', 'theme_url', 'servers_optimized', 'ua', 'app_password'];
+export const SITE_FIELDS = ['auto_discovery', 'is_public', 'show_price', 'show_expire', 'show_tf', 'show_three_net_details', 'wss_report_enabled', 'wss_report_hours', 'frontend_ws_timeout_minutes', 'long_history_points', 'tg_notify', 'tg_bot_token', 'tg_chat_id', 'notification_timezone', 'notification_language', 'expire_notification_time', 'notification_webhook_enabled', 'notification_webhook_url', 'notification_webhook_method', 'notification_webhook_format', 'notification_webhook_headers', 'notification_webhook_body', 'notification_template', 'turnstile_enabled', 'turnstile_login_enabled', 'turnstile_site_key', 'turnstile_secret_key', 'jwt_secret', 'username', 'password', 'cloudflare_account_id', 'cloudflare_token', 'custom_ct', 'custom_cu', 'custom_cm', 'custom_bd', 'node_1', 'node_2', 'node_3', 'node_4', 'custom_ct_name', 'custom_cu_name', 'custom_cm_name', 'custom_bd_name', 'node_1_name', 'node_2_name', 'node_3_name', 'node_4_name', 'expire_reminder', 'resource_alert_rules', 'traffic_alert_threshold', 'theme_url', 'servers_optimized', 'ua', 'app_password', 'token_version'];
 
-// 导出/导入服务器时一并迁移站点与外观设置。以下字段与当前部署的环境强绑定，
-// 直接覆盖会让目标站点无法登录、探针失联或告警错位，因此既不导出也不导入：
-// - username/password/jwt_secret：覆盖后旧凭据失效，当前登录会被强制退出
+// 导出/导入服务器时一并迁移站点与外观设置。备份文件会被下载、转发、存档，
+// 因此所有凭据/密钥类字段一律既不导出也不导入（v81 residual）：
+// - username/password/jwt_secret/token_version：覆盖后旧凭据失效，当前登录会被强制退出
 // - turnstile_*：站点密钥绑定域名白名单，覆盖后未加白的新域名会直接不可访问
+// - tg_bot_token：Telegram bot token，同时也是 SMTP 渠道的 smtp://user:pass@host
+//   目标串（内含邮箱密码）；tg_chat_id 为目标会话标识，一并排除
+// - notification_webhook_url/headers/body：URL 常内嵌 token，headers 含鉴权头，
+//   body 模板可能硬编码密钥；enabled/method/format 等非密偏好保留
+// - cloudflare_account_id/cloudflare_token：Cloudflare 账号与 API token
 // - ua：自定义 UA 通常配套域名防护规则，覆盖后上报全部失败，机器全部掉线
 // - app_password：第三方 App 的共享口令，覆盖后旧口令立即失效、新口令扩散到别的站点
+// - custom_head/custom_script：可执行代码且可能内嵌密钥，导入即持久化 XSS 面
 // - resource_alert_rules：规则里存的是服务器 ID，跨站点覆盖后 ID 对不上
 // - csp_static/csp_api：CSP 白名单按域名配置，跨站点覆盖会拦掉本站静态资源与接口
 // - servers_optimized：历史分区迁移完成标记，跨库覆盖会让目标库重排 history_partition_id
-// Cloudflare 账号/令牌按需求保留在导入导出内（同账号迁移时需要一起带走）。
+// 迁移后需在目标站重新填写上述凭据。白名单显式枚举：新增 SITE_FIELDS/APPEARANCE_FIELDS
+// 字段不会自动进入备份，必须在此显式加入（测试断言白名单与排除表恰好划分全集）。
 export const SETTINGS_EXCLUDED_FIELDS = [
   'username',
   'password',
   'jwt_secret',
+  'token_version',
   'turnstile_enabled',
   'turnstile_login_enabled',
   'turnstile_site_key',
   'turnstile_secret_key',
+  'tg_bot_token',
+  'tg_chat_id',
+  'notification_webhook_url',
+  'notification_webhook_headers',
+  'notification_webhook_body',
+  'cloudflare_account_id',
+  'cloudflare_token',
   'ua',
   'app_password',
+  'custom_head',
+  'custom_script',
   'resource_alert_rules',
   'csp_static',
   'csp_api',
   'servers_optimized'
 ];
 
-export const IMPORTABLE_SITE_FIELDS = SITE_FIELDS.filter((field) => !SETTINGS_EXCLUDED_FIELDS.includes(field));
-export const IMPORTABLE_APPEARANCE_FIELDS = APPEARANCE_FIELDS.filter((field) => !SETTINGS_EXCLUDED_FIELDS.includes(field));
+export const IMPORTABLE_SITE_FIELDS = [
+  'auto_discovery', 'is_public', 'show_price', 'show_expire', 'show_tf',
+  'show_three_net_details', 'wss_report_enabled', 'wss_report_hours',
+  'frontend_ws_timeout_minutes', 'long_history_points', 'tg_notify',
+  'notification_timezone', 'notification_language', 'expire_notification_time',
+  'notification_webhook_enabled', 'notification_webhook_method',
+  'notification_webhook_format', 'notification_template',
+  'custom_ct', 'custom_cu', 'custom_cm', 'custom_bd',
+  'node_1', 'node_2', 'node_3', 'node_4',
+  'custom_ct_name', 'custom_cu_name', 'custom_cm_name', 'custom_bd_name',
+  'node_1_name', 'node_2_name', 'node_3_name', 'node_4_name',
+  'expire_reminder', 'traffic_alert_threshold', 'theme_url'
+];
+export const IMPORTABLE_APPEARANCE_FIELDS = [
+  'site_title', 'custom_bg', 'custom_bg_mobile', 'favicon',
+  'display_mode', 'preferred_theme', 'default_language', 'theme_options'
+];
 
 export const DEFAULT_USER_AGENT = 'cfsm';
 export const USER_AGENT_MAX_LENGTH = 100;
@@ -173,7 +205,8 @@ const defaults = {
   theme_url: '',
   servers_optimized: 'false',
   ua: DEFAULT_USER_AGENT,
-  app_password: ''
+  app_password: '',
+  token_version: '1'
 };
 
 export function normalizeLongHistoryPoints(value) {
@@ -223,10 +256,22 @@ export function validateAppPassword(value) {
   return { valid: true, value: raw };
 }
 
+export const APP_PASSWORD_HASH_PREFIX = 'sha256$';
+export function isAppPasswordHash(value) {
+  return typeof value === 'string' && /^sha256\$[a-f0-9]{64}$/.test(value.trim());
+}
 // 读到非法值（例如手改库、旧数据）时按未启用处理，避免带着异常值继续放行。
+// v81 起新保存的口令以 sha256$<hex> 落库（口令本身要求 16-32 位可见 ASCII，
+// 不是低熵用户密码）；旧明文值继续兼容验证，下次保存时自动转杂湊。
 export function normalizeAppPassword(value) {
+  const raw = String(value ?? '').trim();
+  if (isAppPasswordHash(raw)) return raw;
   const result = validateAppPassword(value);
   return result.valid ? result.value : '';
+}
+export function normalizeTokenVersion(value) {
+  const n = Number(value);
+  return String(Number.isInteger(n) && n >= 1 && n <= 1000000 ? n : 1);
 }
 
 export function normalizeFrontendWsTimeoutMinutes(value) {
@@ -686,7 +731,7 @@ export function isWssReportEnabled(settings = {}, now = Date.now()) {
 // 这些字段是在旧版「逐 key 存 settings」方案废弃之后才加入的，库里不可能存在对应的旧行，
 // 因此缺失时直接回退默认值即可。把它们排除在 hasMissingFields 之外，避免老部署每次
 // 刷新设置缓存都多做一次 SELECT * FROM settings 的兼容查询。
-const LEGACY_FALLBACK_EXEMPT_FIELDS = new Set(['ua', 'app_password']);
+const LEGACY_FALLBACK_EXEMPT_FIELDS = new Set(['ua', 'app_password', 'token_version']);
 
 function hasMissingFields(source, fields) {
   if (!source || typeof source !== 'object') return true;
@@ -744,6 +789,17 @@ async function ensurePersistedJwtSecret(db, result, siteOptions) {
   return saveJwtSecretIfMissing(db, secret);
 }
 
+const BOOLEAN_SITE_FIELDS = ['is_public', 'show_price', 'show_expire', 'show_tf',
+  'show_three_net_details', 'turnstile_enabled', 'turnstile_login_enabled'];
+function normalizeBooleanSiteFields(result) {
+  // Corrupt/hand-edited values fail closed instead of truthy-string surprises.
+  for (const field of BOOLEAN_SITE_FIELDS) {
+    if (result[field] !== undefined) result[field] = normalizeBooleanSetting(result[field], 'false');
+  }
+  result.token_version = normalizeTokenVersion(result.token_version);
+  return result;
+}
+
 export async function loadSiteSettings(db, options = {}) {
   const forceRefresh = options === true || Boolean(options && options.forceRefresh);
   const now = Date.now();
@@ -796,8 +852,20 @@ export async function loadSiteSettings(db, options = {}) {
     result.traffic_alert_threshold = normalizeTrafficAlertThreshold(result.traffic_alert_threshold);
     result.ua = sanitizeUserAgent(result.ua);
     result.app_password = normalizeAppPassword(result.app_password);
+    normalizeBooleanSiteFields(result);
   } catch (e) {
     console.error('加载站点设置失败:', e);
+    if (!cachedSiteSettings) {
+      // Fail closed on a cold DB failure: never fall back to public/no-Turnstile
+      // defaults just because settings could not be read.
+      result.is_public = 'false';
+      result.auto_discovery = 'false';
+      result.wss_report_enabled = 'false';
+      result._settings_degraded = true;
+      cachedSiteSettings = result;
+      siteSettingsCacheExpiry = now + 5000;
+      return result;
+    }
     if (cachedSiteSettings) {
       // 保留上次配置，避免 D1 抖动把通知等设置重置为默认值。
       // 沿用 120s 刷新间隔，防止缓存过期后每次请求都重试 D1；强制刷新仍可提前恢复。
@@ -879,7 +947,31 @@ export function clearAppearanceSettingsCache() {
 }
 
 export function isValidThemeOptions(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  try {
+    if (JSON.stringify(value).length > 32768) return false;
+  } catch (_) { return false; }
+  const seen = new Set();
+  const walk = (node, depth) => {
+    if (depth > 6) return false;
+    if (node === null || typeof node === 'boolean' || typeof node === 'number') {
+      return typeof node !== 'number' || Number.isFinite(node);
+    }
+    if (typeof node === 'string') return node.length <= 2000;
+    if (Array.isArray(node)) {
+      return node.length <= 100 && node.every(item => walk(item, depth + 1));
+    }
+    if (typeof node === 'object') {
+      if (seen.has(node)) return false;
+      seen.add(node);
+      const entries = Object.entries(node);
+      return entries.length <= 100 && entries.every(([key, item]) =>
+        key.length <= 64 && !['__proto__', 'constructor', 'prototype'].includes(key) &&
+        walk(item, depth + 1));
+    }
+    return false;
+  };
+  return walk(value, 0);
 }
 
 export async function saveThemeOptions(db, themeOptions) {
@@ -972,6 +1064,7 @@ export async function saveSiteOptions(db, updates) {
   siteOptions.traffic_alert_threshold = normalizeTrafficAlertThreshold(siteOptions.traffic_alert_threshold);
   siteOptions.ua = sanitizeUserAgent(siteOptions.ua);
   siteOptions.app_password = normalizeAppPassword(siteOptions.app_password);
+  normalizeBooleanSiteFields(siteOptions);
   
   await db.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'

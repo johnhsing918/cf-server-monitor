@@ -26,12 +26,12 @@ export function createErrorResponse(error, logError = true) {
     code: code 
   }), {
     status: code,
-    headers: { 'Content-Type': 'application/json' }
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
   });
 }
 
 export function createSuccessResponse(data, headers = {}) {
-  const defaultHeaders = { 'Content-Type': 'application/json' };
+  const defaultHeaders = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
   return new Response(JSON.stringify(data), {
     status: 200,
     headers: { ...defaultHeaders, ...headers }
@@ -44,7 +44,7 @@ export function createUnauthorizedResponse(message = 'Unauthorized') {
     code: 401 
   }), {
     status: 401,
-    headers: { 'Content-Type': 'application/json' }
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
   });
 }
 
@@ -54,7 +54,7 @@ export function createBadRequestResponse(message = 'Bad Request') {
     code: 400 
   }), {
     status: 400,
-    headers: { 'Content-Type': 'application/json' }
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
   });
 }
 
@@ -64,6 +64,18 @@ export function createNotFoundResponse(message = 'Not Found') {
     code: 404 
   }), {
     status: 404,
-    headers: { 'Content-Type': 'application/json' }
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+  });
+}
+export function createPayloadTooLargeResponse() {
+  return new Response(JSON.stringify({ error: 'payloadTooLarge', code: 413 }), {
+    status: 413,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+  });
+}
+export function createMethodNotAllowedResponse(allow = []) {
+  return new Response(JSON.stringify({ error: 'methodNotAllowed', code: 405 }), {
+    status: 405,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Allow: allow.join(', ') }
   });
 }

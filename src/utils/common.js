@@ -12,7 +12,7 @@
 const TURNSTILE_VERIFY_TIMEOUT_MS = 5000;
 
 export async function verifyTurnstileToken(token, secretKey) {
-  if (!token || !secretKey) {
+  if (!token || typeof token !== 'string' || token.length > 4096 || !secretKey) {
     return false;
   }
 
@@ -46,7 +46,11 @@ export async function verifyTurnstileToken(token, secretKey) {
  * 管理后台密码哈希参数
  */
 export const PASSWORD_HASH_ALGORITHM = 'pbkdf2_sha256';
-export const PASSWORD_HASH_ITERATIONS = 50000;
+// Cloudflare Workers WebCrypto caps PBKDF2 at 100,000 iterations; that is the
+// strongest setting available on the free runtime. Older hashes verify as-is
+// and are transparently rehashed on next successful login (needsRehash).
+export const PASSWORD_HASH_ITERATIONS = 100000;
+export const PASSWORD_HASH_MAX_ITERATIONS = 100000;
 const PASSWORD_SALT_BYTES = 16;
 const PASSWORD_HASH_BYTES = 32;
 
@@ -126,6 +130,7 @@ function parsePbkdf2Hash(storedHash) {
   if (
     !Number.isInteger(iterations) ||
     iterations <= 0 ||
+    iterations > PASSWORD_HASH_MAX_ITERATIONS ||
     !salt ||
     salt.length !== PASSWORD_SALT_BYTES ||
     !hash ||
@@ -151,9 +156,10 @@ export async function verifyPasswordHash(password, storedHash) {
   const parsed = parsePbkdf2Hash(storedHash);
   if (parsed) {
     const hash = await derivePbkdf2Hash(password, parsed.salt, parsed.iterations);
+    const valid = timingSafeEqualBytes(hash, parsed.hash);
     return {
-      valid: timingSafeEqualBytes(hash, parsed.hash),
-      needsRehash: false,
+      valid,
+      needsRehash: valid && parsed.iterations < PASSWORD_HASH_ITERATIONS,
       algorithm: PASSWORD_HASH_ALGORITHM
     };
   }

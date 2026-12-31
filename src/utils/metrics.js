@@ -298,3 +298,64 @@ export function mergeMetricsIntoServer(server, metrics) {
   server.boot_time = metrics.boot_time || '';
   server.last_updated = metrics.timestamp || 0;
 }
+
+// Sanity-clamp agent-reported metrics before storage/broadcast. A compromised
+// or buggy agent must not be able to poison charts, traffic alerts or the
+// public API with negative/huge/NaN values or unbounded strings.
+const METRIC_CAPS = {
+  cpu: 1000, net_in_speed: 1e12, net_out_speed: 1e12,
+  net_rx: Number.MAX_SAFE_INTEGER, net_tx: Number.MAX_SAFE_INTEGER,
+  net_rx_monthly: Number.MAX_SAFE_INTEGER, net_tx_monthly: Number.MAX_SAFE_INTEGER,
+  processes: 1000000, tcp_conn: 10000000, udp_conn: 10000000,
+  ram_total: 1e15, ram_used: 1e15, swap_total: 1e15, swap_used: 1e15,
+  disk_total: 1e16, disk_used: 1e16, cpu_cores: 4096,
+  disk_read_bps: 1e12, disk_write_bps: 1e12, disk_read_iops: 1e8,
+  disk_write_iops: 1e8, disk_await_ms: 600000, disk_util: 100
+};
+export function sanitizeMetrics(metrics) {
+  if (!isPlainMetricObject(metrics)) return metrics;
+  const out = { ...metrics };
+  for (const [field, cap] of Object.entries(METRIC_CAPS)) {
+    if (out[field] === undefined || out[field] === null) continue;
+    const n = Number(out[field]);
+    out[field] = Number.isFinite(n) ? Math.min(cap, Math.max(0, n)) : 0;
+  }
+  for (const field of PROBE_METRIC_FIELDS) {
+    if (out[field] === undefined || out[field] === null || isDisabledProbeMetric(out[field])) continue;
+    const n = Number(out[field]);
+    if (!Number.isFinite(n)) { out[field] = null; continue; }
+    out[field] = field.startsWith('loss_')
+      ? Math.min(100, Math.max(0, Math.round(n)))
+      : (n > 0 ? Math.min(60000, Math.round(n)) : null);
+  }
+  if (out.ram_total > 0 && out.ram_used > out.ram_total) out.ram_used = out.ram_total;
+  if (out.swap_total > 0 && out.swap_used > out.swap_total) out.swap_used = out.swap_total;
+  if (out.disk_total > 0 && out.disk_used > out.disk_total) out.disk_used = out.disk_total;
+  for (const [field, max] of [['cpu_info',200],['arch',64],['os',128],['kernel_version',128],
+      ['agent_version',64],['region',16],['load',64],['load_avg',64],['ip_v4',64],['ip_v6',64]]) {
+    if (typeof out[field] === 'string') {
+      out[field] = out[field].replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max);
+    } else if (out[field] !== undefined && out[field] !== null && typeof out[field] !== 'number') {
+      delete out[field];
+    }
+  }
+  if (Array.isArray(out.gpu_info)) {
+    out.gpu_info = out.gpu_info.slice(0, 8).map(v => String(v).slice(0, 200));
+  } else if (typeof out.gpu_info === 'string') {
+    out.gpu_info = out.gpu_info.slice(0, 1000);
+  }
+  const boot = Number(out.boot_time);
+  if (out.boot_time !== undefined && out.boot_time !== '' &&
+      (!Number.isFinite(boot) || boot < 0 || boot > Date.now() + 86400000)) {
+    out.boot_time = '';
+  }
+  if (isPlainMetricObject(out.disk)) {
+    out.disk = { ...out.disk };
+    for (const field of DISK_IO_METRIC_FIELDS) {
+      const n = Number(out.disk[field]);
+      out.disk[field] = Number.isFinite(n) ? Math.min(1e12, Math.max(0, n)) : 0;
+    }
+    if (out.disk.util > 100) out.disk.util = 100;
+  }
+  return out;
+}

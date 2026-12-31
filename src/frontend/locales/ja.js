@@ -510,7 +510,7 @@ export default {
   exportServers: 'エクスポート',
   importServers: 'インポート',
   settingsImported: 'サイト設定と外観設定をインポートしました（サイト/外観）',
-  importSettingsNote: '認証情報、JWT、Turnstile、カスタム UA、アラートルール、CSP、インデックスフラグはエクスポート/インポートされません。インポートは現在の設定を上書きします。',
+  importSettingsNote: '認証情報（アカウント、JWT、Turnstile、Telegram/SMTP、webhook、Cloudflare、アプリパスワード）、カスタム UA/コード、アラートルール、CSP、インデックスフラグはエクスポート/インポートされません。移行後に再入力してください。インポートは現在の設定を上書きします。',
   serversExported: 'サーバーのエクスポートに成功しました',
   serversExportFailed: 'サーバーのエクスポートに失敗しました',
   serversImported: 'サーバーのインポートに成功しました',
@@ -593,4 +593,6 @@ export default {
   colorPresetSakura: 'サクラピンク',
   colorPresetForest: 'フォレストグリーン',
   colorPresetGraphite: 'グラファイト',
+  themeConfig: 'テーマ設定',
+  home: 'ホーム'
 }

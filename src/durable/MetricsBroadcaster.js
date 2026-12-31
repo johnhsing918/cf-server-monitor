@@ -17,6 +17,7 @@ import { evaluateTrafficAlert } from '../services/notification.js';
 import { ensureServerOptimization } from '../database/indexOptimization.js';
 import { getServerDetail, clearServerDetailCache } from '../utils/cache.js';
 import { getWssReportScheduleState, loadSiteSettings } from '../utils/settings.js';
+import { verifyAgentSecret, readJsonLimited, BodyTooLargeError } from '../utils/security.js';
 import {
   AGENT_CONFIG_MD5_HEADER,
   AGENT_CONFIG_LEGACY_SCHEMA_VERSION,
@@ -55,6 +56,12 @@ import {
 } from '../utils/config.js';
 
 const MAX_SUBSCRIBE_IDS = 500;
+const MAX_FRONTEND_WS = 200;
+const MAX_FRONTEND_WS_PER_IP = 20;
+const MAX_AGENT_WS = 1000;
+const MAX_AGENT_WS_PER_SERVER = 3;
+const AGENT_AUTH_TIMEOUT_MS = 10000;
+const FRONTEND_WS_MAX_MESSAGE_BYTES = 16384;
 const MAX_SERVER_ID_LENGTH = 64;
 const SERVER_ID_PATTERN = /^[A-Za-z0-9._:-]+$/;
 const WS_POLICY_VIOLATION = 1008;
@@ -310,6 +317,8 @@ export class MetricsBroadcaster {
     this.pendingFrontendBroadcasts = new Map();
     this.frontendBroadcastTimer = null;
     this.pendingFrontendBroadcastTs = 0;
+    this.hiddenServerIds = new Set();
+    this.hiddenLoadedAt = 0;
 
     // 自动响应 ping 心跳，DO 无需被唤醒
     // @ts-ignore - Cloudflare Workers 运行时提供 WebSocketRequestResponsePair
@@ -522,6 +531,12 @@ export class MetricsBroadcaster {
     });
     server.addEventListener('close', cleanup);
     server.addEventListener('error', cleanup);
+    // Unauthenticated agent sockets must not linger (v81 #7).
+    setTimeout(() => {
+      if (!session.attachment?.authenticated) {
+        this._closeWsWithError(ws, 'Authentication timeout', 401);
+      }
+    }, AGENT_AUTH_TIMEOUT_MS);
 
     return ws;
   }
@@ -715,14 +730,6 @@ export class MetricsBroadcaster {
       return null;
     }
 
-    const hasSecret = Object.prototype.hasOwnProperty.call(data, 'secret');
-    if (!attachment.authenticated || hasSecret) {
-      if (data.secret !== this.env.API_SECRET) {
-        this._closeWsWithError(ws, 'Invalid secret', 401);
-        return null;
-      }
-    }
-
     // 不永久信任附件：每次上报都走 120s 缓存复核，服务器删除后最多 120s 内自动断开。
     let serverDetail;
     try {
@@ -736,6 +743,24 @@ export class MetricsBroadcaster {
       } else {
         this._closeWsWithError(ws, 'Service unavailable', 503, { text: 'service_unavailable' }, WS_TRY_AGAIN_LATER, 'Service unavailable');
         return null;
+      }
+    }
+
+    const hasSecret = Object.prototype.hasOwnProperty.call(data, 'secret');
+    if (!attachment.authenticated || hasSecret) {
+      if (!verifyAgentSecret(this.env, serverId, data.secret)) {
+        this._closeWsWithError(ws, 'Invalid secret', 401);
+        return null;
+      }
+      if (!attachment.authenticated) {
+        const sameServer = this._getAgentReportWebSockets().filter(other => {
+          const a = other.deserializeAttachment() || {};
+          return other !== ws && a.authenticated && a.serverId === serverId;
+        }).length;
+        if (sameServer >= MAX_AGENT_WS_PER_SERVER) {
+          this._closeWsWithError(ws, 'Too many connections', 429, {}, WS_TRY_AGAIN_LATER, 'Too many connections');
+          return null;
+        }
       }
     }
 
@@ -999,7 +1024,7 @@ export class MetricsBroadcaster {
   async _handleAgentConfigChanged(request) {
     let body = null;
     try {
-      body = await request.json();
+      body = await readJsonLimited(request, 16384);
     } catch (_) {
       return new Response(JSON.stringify({ error: 'invalid JSON' }), {
         status: 400,
@@ -1142,6 +1167,8 @@ export class MetricsBroadcaster {
     }
     if (this.pendingFrontendBroadcasts.size === 0) {
       this.pendingFrontendBroadcastTs = 0;
+    this.hiddenServerIds = new Set();
+    this.hiddenLoadedAt = 0;
       return;
     }
 
@@ -1149,6 +1176,8 @@ export class MetricsBroadcaster {
     const ts = this.pendingFrontendBroadcastTs || Date.now();
     this.pendingFrontendBroadcasts = new Map();
     this.pendingFrontendBroadcastTs = 0;
+    this.hiddenServerIds = new Set();
+    this.hiddenLoadedAt = 0;
     this._broadcastBatch(updates, ts, 'all');
   }
 
@@ -1369,6 +1398,17 @@ export class MetricsBroadcaster {
     }
 
     if (msg?.type === 'pong') return;
+    {
+      const nowMs = Date.now();
+      const windowStart = Number(attachment.rateWindowStart) || 0;
+      const count = nowMs - windowStart >= 60000 ? 1 : (Number(attachment.rateCount) || 0) + 1;
+      if (count > 240) {
+        this._closeWsWithError(ws, 'Rate limited', 429, {}, WS_TRY_AGAIN_LATER, 'Rate limited');
+        return;
+      }
+      attachment = { ...attachment, rateWindowStart: nowMs - windowStart >= 60000 ? nowMs : windowStart, rateCount: count };
+      try { ws.serializeAttachment(attachment); } catch (_) {}
+    }
 
     const scheduleCheckAfter = Number(attachment.wssScheduleCheckAfter);
     if (Number.isFinite(scheduleCheckAfter) && Date.now() >= scheduleCheckAfter) {
@@ -1478,6 +1518,11 @@ export class MetricsBroadcaster {
       return new Response('Forbidden', { status: 403 });
     }
 
+    if (this._getAgentReportWebSockets().length >= MAX_AGENT_WS) {
+      return new Response(JSON.stringify({ error: 'rateLimited', code: 429 }), {
+        status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '60' }
+      });
+    }
     const settings = await loadSiteSettings(this.env.DB, { forceRefresh: true });
     const scheduleState = getWssReportScheduleState(settings);
     if (!scheduleState.active) {
@@ -1548,6 +1593,30 @@ export class MetricsBroadcaster {
       return this._handleAgentConfigChanged(request);
     }
 
+    if (method === 'POST' && path === '/server-deleted') {
+      let body = null;
+      try { body = await readJsonLimited(request, 16384); } catch (_) {
+        return new Response(JSON.stringify({ error: 'invalid JSON' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+      const serverId = String(body?.serverId || '');
+      if (!this._isValidServerId(serverId)) {
+        return new Response(JSON.stringify({ error: 'invalid serverId' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+      this.latestReportUpdates.delete(serverId);
+      this.resourceAlertWindows.delete(serverId);
+      this.agentServerDetails.delete(serverId);
+      this.agentHistoryWrites.delete(serverId);
+      this.pendingFrontendBroadcasts.delete(serverId);
+      this.hiddenServerIds.delete(serverId);
+      for (const ws of this._getAgentReportWebSockets()) {
+        const a = ws.deserializeAttachment() || {};
+        if (a.serverId === serverId) this._closeWsWithError(ws, 'Server not found', 404, { text: 'server_not_found' });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+      });
+    }
+
     // ── 1) WebSocket 接入 ──────────────────────────────
     if (path === '/ws' || path.endsWith('/ws')) {
       const upgradeHeader = request.headers.get('Upgrade');
@@ -1569,6 +1638,21 @@ export class MetricsBroadcaster {
       if (!this._isValidScope(scope)) {
         return new Response('Invalid subscription scope', { status: 400 });
       }
+      const canViewPrivate = request.headers.get('X-CFSM-WS-Private') === '1';
+      const wsIp = String(request.headers.get('X-CFSM-WS-Ip') || 'unknown').slice(0, 64);
+      const frontendSockets = this._getFrontendWebSockets();
+      if (frontendSockets.length >= MAX_FRONTEND_WS ||
+          frontendSockets.filter(ws => (ws.deserializeAttachment() || {}).ip === wsIp).length >= MAX_FRONTEND_WS_PER_IP) {
+        return new Response(JSON.stringify({ error: 'rateLimited', code: 429 }), {
+          status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '60' }
+        });
+      }
+      if (!canViewPrivate && scope !== 'all') {
+        await this._refreshHiddenServerIds();
+        if (this.hiddenServerIds.has(scope)) {
+          return new Response('Not Found', { status: 404 });
+        }
+      }
 
       // @ts-ignore - Cloudflare Workers 运行时提供 WebSocketPair
       const pair = new WebSocketPair();
@@ -1578,7 +1662,7 @@ export class MetricsBroadcaster {
       this.state.acceptWebSocket(server);
 
       // 将订阅 scope 和空 serverIds 附加到 WebSocket（休眠后仍保留）
-      server.serializeAttachment({ scope, serverIds: [] });
+      server.serializeAttachment({ scope, serverIds: [], canViewPrivate, ip: wsIp, connectedAt: Date.now() });
 
       // 立即发送 hello 让客户端确认连接成功
       try {
@@ -1594,8 +1678,9 @@ export class MetricsBroadcaster {
       if (origin && allowedOrigins.length > 0) {
         responseHeaders.set('Access-Control-Allow-Origin', origin);
         responseHeaders.set('Access-Control-Allow-Credentials', 'true');
-      } else if (allowedOrigins.length === 0) {
-        responseHeaders.set('Access-Control-Allow-Origin', '*');
+      } else if (origin && origin === realOrigin) {
+        responseHeaders.set('Access-Control-Allow-Origin', origin);
+        responseHeaders.set('Access-Control-Allow-Credentials', 'true');
       }
 
       return new Response(null, {
@@ -1617,9 +1702,12 @@ export class MetricsBroadcaster {
         });
       }
 
+      if (!this._isValidServerId(serverId)) {
+        return new Response(JSON.stringify({ error: 'invalid serverId' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
       let payload = null;
       try {
-        payload = await request.json();
+        payload = await readJsonLimited(request, UPDATE_MAX_REQUEST_BYTES);
       } catch (_) {
         return new Response(JSON.stringify({ error: 'invalid JSON' }), {
           status: 400,
@@ -1652,7 +1740,7 @@ export class MetricsBroadcaster {
     if (method === 'POST' && path === '/batch-push') {
       let body = null;
       try {
-        body = await request.json();
+        body = await readJsonLimited(request, 4 * 1024 * 1024);
       } catch (_) {
         return new Response(JSON.stringify({ error: 'invalid JSON' }), {
           status: 400,
@@ -1661,7 +1749,7 @@ export class MetricsBroadcaster {
       }
 
       const updates = body && body.updates;
-      if (!Array.isArray(updates) || updates.length === 0) {
+      if (!Array.isArray(updates) || updates.length === 0 || updates.length > 1000) {
         return new Response(JSON.stringify({ error: 'missing or empty updates array' }), {
           status: 400,
           headers: { 'Content-Type': 'application/json' }
@@ -1709,7 +1797,7 @@ export class MetricsBroadcaster {
     if (method === 'POST' && path === '/latest-report-updates') {
       let body = null;
       try {
-        body = await request.json();
+        body = await readJsonLimited(request, 4 * 1024 * 1024);
       } catch (_) {
         return new Response(JSON.stringify({ error: 'invalid JSON' }), {
           status: 400,
@@ -1739,7 +1827,7 @@ export class MetricsBroadcaster {
     if (method === 'POST' && path === '/evaluate-resource-alerts') {
       let body = null;
       try {
-        body = await request.json();
+        body = await readJsonLimited(request, 4 * 1024 * 1024);
       } catch (_) {
         return new Response(JSON.stringify({ error: 'invalid JSON' }), {
           status: 400,
@@ -1775,7 +1863,7 @@ export class MetricsBroadcaster {
       const agentSockets = this.standardAgentWebSocketCount;
       const sockets = this.state.getWebSockets().length + agentSockets;
       return new Response(JSON.stringify({ ok: true, subscribers, sockets, agentSockets }), {
-        headers: { 'Content-Type': 'application/json' }
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
       });
     }
 
@@ -2108,12 +2196,16 @@ export class MetricsBroadcaster {
         ? item.samples
         : (item.payload ? [{ ts: now, payload: item.payload }] : []);
 
-      const samples = rawSamples.map(sample => {
+      const samples = rawSamples.slice(-UPDATE_MAX_BATCH_SAMPLES).map(sample => {
         if (!sample || typeof sample !== 'object') return null;
         const data = sample.data || sample.payload || sample.metrics;
         if (!data || typeof data !== 'object') return null;
         const ts = Number(sample.ts || sample.timestamp || data.last_updated || now) || now;
-        return { ts, data };
+        const clean = { ...data };
+        for (const k of Object.keys(clean)) {
+          if (/secret|password|token/i.test(k)) delete clean[k];
+        }
+        return { ts, data: clean };
       }).filter(Boolean);
 
       if (samples.length === 0) return null;
@@ -2122,7 +2214,23 @@ export class MetricsBroadcaster {
     }).filter(Boolean);
   }
 
+  async _refreshHiddenServerIds(force = false) {
+    const now = Date.now();
+    if (!force && now - this.hiddenLoadedAt < 60000) return this.hiddenServerIds;
+    try {
+      const { results } = await this.env.DB.prepare(
+        "SELECT id FROM servers WHERE is_hidden = 1 OR is_hidden = '1'"
+      ).all();
+      this.hiddenServerIds = new Set((results || []).map(r => String(r.id)));
+      this.hiddenLoadedAt = now;
+    } catch (_) { /* keep last known set; subscribe-time checks still apply */ }
+    return this.hiddenServerIds;
+  }
+
   _broadcastBatch(updates, ts = Date.now(), targetScope = null) {
+    if (Date.now() - this.hiddenLoadedAt >= 60000) {
+      this._refreshHiddenServerIds().catch(() => {});
+    }
     const websockets = this._getFrontendWebSockets();
 
     for (const ws of websockets) {
@@ -2133,6 +2241,7 @@ export class MetricsBroadcaster {
 
       const scopedUpdates = updates
         .filter(item => this._shouldDeliver(attachment.scope, item.serverId, attachment.serverIds))
+        .filter(item => attachment.canViewPrivate || !this.hiddenServerIds.has(String(item.serverId)))
         .map(maskPublicIpUpdate);
       if (scopedUpdates.length === 0) continue;
 
@@ -2162,7 +2271,11 @@ export class MetricsBroadcaster {
       }
       return;
     }
-    // 保留处理扩展消息的入口
+    const rawSize = typeof message === 'string' ? message.length : (message?.byteLength ?? 0);
+    if (rawSize > FRONTEND_WS_MAX_MESSAGE_BYTES) {
+      this._closeInvalidSubscription(ws);
+      return;
+    }
     try {
       const msg = JSON.parse(message || '{}');
       if (msg && msg.type === 'subscribe') {
@@ -2185,8 +2298,18 @@ export class MetricsBroadcaster {
           return;
         }
 
-        const serverIds = normalizedServerIds.ids;
-        ws.serializeAttachment({ scope, serverIds });
+        const nowMs = Date.now();
+        if (current.lastSubscribeAt && nowMs - current.lastSubscribeAt < 250) return;
+        let serverIds = normalizedServerIds.ids;
+        if (!current.canViewPrivate) {
+          await this._refreshHiddenServerIds();
+          if (scope !== 'all' && this.hiddenServerIds.has(scope)) {
+            this._closeInvalidSubscription(ws);
+            return;
+          }
+          serverIds = serverIds.filter(id => !this.hiddenServerIds.has(id));
+        }
+        ws.serializeAttachment({ ...current, scope, serverIds, lastSubscribeAt: nowMs });
         try {
           ws.send(JSON.stringify({
             type: 'subscribed',

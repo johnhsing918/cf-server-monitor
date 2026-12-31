@@ -2,8 +2,8 @@
   <button
     type="button"
     class="admin-link-header theme-config-btn"
-    aria-label="Theme Config"
-    title="Theme Config"
+    :aria-label="trans.themeConfig"
+    :title="trans.themeConfig"
     @click="openModal"
   >
     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -32,7 +32,7 @@
           <section class="drawer-section">
             <label class="theme-config-label" for="three-net-panel-count">{{ trans.threeNetPanelCount }}</label>
             <div class="theme-config-stepper">
-              <button type="button" class="btn" :disabled="countValue <= MIN_THREE_NET_PANEL_COUNT" @click="stepCount(-1)">−</button>
+              <button type="button" class="btn" :disabled="countValue <= MIN_THREE_NET_PANEL_COUNT" @click="stepCount(-1)" aria-label="-">−</button>
               <input
                 id="three-net-panel-count"
                 v-model.number="countValue"
@@ -43,7 +43,7 @@
                 step="1"
                 @input="applyDraftPreview"
               >
-              <button type="button" class="btn" :disabled="countValue >= MAX_THREE_NET_PANEL_COUNT" @click="stepCount(1)">+</button>
+              <button type="button" class="btn" :disabled="countValue >= MAX_THREE_NET_PANEL_COUNT" @click="stepCount(1)" aria-label="+">+</button>
             </div>
           </section>
 

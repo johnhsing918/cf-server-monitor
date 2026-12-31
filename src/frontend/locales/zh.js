@@ -510,7 +510,7 @@ export default {
   exportServers: '导出',
   importServers: '导入',
   settingsImported: '站点与外观设置已导入（站点/外观）',
-  importSettingsNote: '账号密码、JWT、Turnstile、自定义 UA、告警规则、CSP、索引标记不参与导出导入；导入会覆盖当前站点设置。',
+  importSettingsNote: '账号密码、JWT、Turnstile、Telegram/SMTP、webhook、Cloudflare、App 口令等凭据，以及自定义 UA/代码、告警规则、CSP、索引标记不参与导出导入；迁移后需重新填写凭据。导入会覆盖当前站点设置。',
   serversExported: '服务器导出成功',
   serversExportFailed: '服务器导出失败',
   serversImported: '服务器导入成功',
@@ -593,4 +593,6 @@ export default {
   colorPresetSakura: '樱花粉',
   colorPresetForest: '森林绿',
   colorPresetGraphite: '石墨灰',
+  themeConfig: '主题设置',
+  home: '首页'
 }

@@ -61,7 +61,7 @@
             @click="setFilter(item.code)"
           >
             <span v-if="item.code === 'unknown'" class="filter-tag-icon">🏳️</span>
-            <img v-else-if="item.flagCode" :src="getPublicAssetUrl('flags/' + item.flagCode + '.svg')" :alt="item.code">
+            <img v-else-if="item.flagCode" :src="getPublicAssetUrl('flags/' + item.flagCode + '.svg')" :alt="''" loading="lazy">
             <span class="filter-tag-label">{{ item.label }}</span>
             <span class="filter-tag-count">{{ item.count }}</span>
           </button>
@@ -86,7 +86,7 @@
                 @click="setFilter(item.code)"
               >
                 <span v-if="item.code === 'unknown'" class="filter-tag-icon">🏳️</span>
-                <img v-else-if="item.flagCode" :src="getPublicAssetUrl('flags/' + item.flagCode + '.svg')" :alt="item.code">
+                <img v-else-if="item.flagCode" :src="getPublicAssetUrl('flags/' + item.flagCode + '.svg')" :alt="''" loading="lazy">
                 <span class="filter-tag-label">{{ item.label }}</span>
                 <span class="filter-tag-count">{{ item.count }}</span>
               </button>
@@ -101,7 +101,7 @@
             class="filter-tag filter-measure-tag"
           >
             <span v-if="item.code === 'unknown'" class="filter-tag-icon">🏳️</span>
-            <img v-else-if="item.flagCode" :src="getPublicAssetUrl('flags/' + item.flagCode + '.svg')" :alt="item.code">
+            <img v-else-if="item.flagCode" :src="getPublicAssetUrl('flags/' + item.flagCode + '.svg')" :alt="''" loading="lazy">
             <span class="filter-tag-label">{{ item.label }}</span>
             <span class="filter-tag-count">{{ item.count }}</span>
           </button>
@@ -212,7 +212,7 @@
               <td><b class="table-server-name">{{ server.name }}</b></td>
               <td>
                 <span v-if="server.region && server.region !== 'xx'" class="country-os-icons">
-                  <img :src="getPublicAssetUrl('flags/' + getFlagRegionCode(server.region) + '.svg')" :alt="server.region" class="flag-img">
+                  <img :src="getPublicAssetUrl('flags/' + getFlagRegionCode(server.region) + '.svg')" :alt="''" loading="lazy" class="flag-img">
                 </span>
                 <span v-else class="country-os-icons">
                   <span class="flag-fallback">🏳️</span>
@@ -283,10 +283,10 @@
     </div>
 
     <div v-if="hasCorsError" class="modal-overlay active">
-      <div class="modal-dialog">
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-label="CORS error">
         <div class="modal-header">
           <div class="modal-title">cors --error</div>
-          <button class="modal-close" @click="hasCorsError = null">✕</button>
+          <button type="button" class="modal-close" :aria-label="trans.close" @click="hasCorsError = null">✕</button>
         </div>
         <div v-for="site in hasCorsError" :key="site" class="danger-box mb-4">
           <div class="flex-center-gap-sm">
@@ -578,7 +578,9 @@ const getUpdateTime = (lastUpdated) => {
   const diff = now.value - date.getTime()
 
   const lang = currentLang.value
-  // 时间差为负或小于1秒时，显示0秒前
+  if (!Number.isFinite(diff)) return '-'
+  // Future timestamps are clock skew, not "0 seconds ago" forever.
+  if (diff < -60000) return date.toLocaleString(undefined, { hour12: false })
   if (diff < 1000) {
     return lang === 'zh' ? `0${trans.value.secondsAgo}` : `0 ${trans.value.secondsAgo}`
   }
@@ -774,7 +776,7 @@ const advanceServerClocks = () => {
   const currentTs = now.value
   servers.value = servers.value.map(server => {
     const reportTs = getServerReportTimestamp(server, null)
-    const isOnline = reportTs && (currentTs - reportTs) < TIME.ONLINE_THRESHOLD_MS
+    const isOnline = isServerOnline(server, currentTs)
     const currentDisplayTs = getServerDisplayTimestamp(server) || getServerSampleTimestamp(server) || reportTs
     const elapsedMs = getPlaybackElapsedMs(currentTs, server.current_timestamp, PLAYBACK_TICK_MS)
     const nextDisplayTs = isOnline && currentDisplayTs ? currentDisplayTs + elapsedMs : currentDisplayTs
@@ -790,8 +792,7 @@ const recomputeStats = (currentTs = Date.now()) => {
   const regionCounts = {}
   let unknownCount = 0
   for (const s of list) {
-    const ts = new Date(s.last_updated || 0).getTime()
-    const isOnline = ts && (currentTs - ts) < TIME.ONLINE_THRESHOLD_MS
+    const isOnline = isServerOnline(s, currentTs)
     if (isOnline) {
       online++
       speedIn += parseFloat(s.net_in_speed) || 0
@@ -955,8 +956,23 @@ let liveSockets = []
 let liveConnectionClosedByUser = false
 let themeObserver = null
 let timeUpdateInterval = null
+let fallbackPollTimer = null
+let dashboardMounted = false
+
+// WS exhausted its reconnects: fall back to 30s HTTP polling so the
+// dashboard never silently freezes on stale data.
+const startFallbackPolling = () => {
+  if (fallbackPollTimer || !dashboardMounted) return
+  fallbackPollTimer = setInterval(() => {
+    if (!document.hidden && dashboardMounted) refreshData()
+  }, 30000)
+}
+const stopFallbackPolling = () => {
+  if (fallbackPollTimer) { clearInterval(fallbackPollTimer); fallbackPollTimer = null }
+}
 
 const stopLiveSockets = () => {
+  stopFallbackPolling()
   if (liveSockets.length === 0) return
   liveSockets.forEach(socket => {
     if (socket) socket.close()
@@ -994,8 +1010,10 @@ const startLiveSocket = () => {
       onTimeout: () => {
         showLiveTimeoutModal.value = true
       },
-      onStatus: ({ connected }) => {
+      onStatus: ({ connected, reason }) => {
         liveConnected.value = !!connected
+        if (connected) stopFallbackPolling()
+        else if (reason === 'max reconnect attempts reached') startFallbackPolling()
       }
     }, 0, allIds)]
     return
@@ -1012,9 +1030,11 @@ const startLiveSocket = () => {
       onTimeout: () => {
         showLiveTimeoutModal.value = true
       },
-      onStatus: ({ connected }) => {
+      onStatus: ({ connected, reason }) => {
         const anyConnected = liveSockets.some(s => s && s.isConnected)
         liveConnected.value = anyConnected
+        if (anyConnected) stopFallbackPolling()
+        else if (reason === 'max reconnect attempts reached') startFallbackPolling()
       }
     }, index, ids)
   }).filter(Boolean)
@@ -1037,6 +1057,7 @@ const continueLiveConnection = () => {
 }
 
 const handleVisibility = () => {
+  if (!dashboardMounted) return
   if (document.hidden) {
     stopLiveSockets()
   } else if (showLiveTimeoutModal.value || liveConnectionClosedByUser) {
@@ -1052,25 +1073,37 @@ const handleVisibility = () => {
 
 const initMap = () => {
   if (!window.L) {
-    const script = document.createElement('script')
-    script.src = getPublicAssetUrl('files/leaflet.js')
-    script.onload = () => {
-      loadLeafletCSS()
+    let script = document.getElementById('koala-leaflet-js')
+    if (!script) {
+      script = document.createElement('script')
+      script.id = 'koala-leaflet-js'
+      // SRI for the vendored local Leaflet build (see scripts/sri.js scope).
+      script.integrity = 'sha384-5kZHaP5zNDDbA7GJp80W+1pX+cx8hgsJ0lmlbACrCx99KA2L8QmBJezBux0Gv2qG'
+      script.crossOrigin = 'anonymous'
+      script.src = getPublicAssetUrl('files/leaflet.js')
+      document.head.appendChild(script)
     }
-    document.head.appendChild(script)
+    script.addEventListener('load', loadLeafletCSS, { once: true })
+    if (window.L) loadLeafletCSS()
   } else {
     loadLeafletCSS()
   }
 }
 
 const loadLeafletCSS = () => {
-  const link = document.createElement('link')
-  link.rel = 'stylesheet'
-  link.href = getPublicAssetUrl('files/leaflet.css')
-  document.head.appendChild(link)
-  link.onload = () => {
-    createMap()
+  if (!dashboardMounted || window.myMap) return
+  let link = document.getElementById('koala-leaflet-css')
+  if (!link) {
+    link = document.createElement('link')
+    link.id = 'koala-leaflet-css'
+    link.rel = 'stylesheet'
+    link.integrity = 'sha384-v/NeoEgoHyTJ3R/pLW1Z+n9Vnz722Zxo3S8Q73y+PNzKhfQfIt5BwIlIRt6Z71jS'
+    link.crossOrigin = 'anonymous'
+    link.href = getPublicAssetUrl('files/leaflet.css')
+    document.head.appendChild(link)
   }
+  if (link.sheet) createMap()
+  else link.addEventListener('load', () => { if (dashboardMounted) createMap() }, { once: true })
 }
 
 const isMobile = () => /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) || window.innerWidth < 768
@@ -1135,10 +1168,9 @@ const drawMarkers = () => {
   const activeIso2 = {}
   for (const code in regionStats.value) {
     const upperCode = code.toUpperCase()
-    activeIso2[upperCode] = true
-    if (upperCode === 'HK' || upperCode === 'TW' || upperCode === 'MO') {
-      activeIso2['CN'] = true
-    }
+    // Honest map: TW/HK/MO servers must not colour mainland China.
+    // (world.zh.json has no TW feature; markers still show the count.)
+    if (/^[A-Z]{2}$/.test(upperCode)) activeIso2[upperCode] = true
   }
 
   geoJsonLayer = window.L.geoJSON(window.worldGeoJson, {
@@ -1159,7 +1191,7 @@ const drawMarkers = () => {
     if (regionCoords[upperCode]) {
       const icon = window.L.divIcon({
         className: 'custom-map-marker',
-        html: `<div style="background:${colors.accentGreen}; color:${colors.colorBlack}; border-radius:50%; width:22px; height:22px; display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:bold; border:2px solid ${colors.bgPrimary}; box-shadow:0 0 10px ${colors.accentGreen}80; font-family:JetBrains Mono,monospace;">${count}</div>`,
+        html: `<div style="background:${colors.accentGreen}; color:${colors.colorBlack}; border-radius:50%; width:22px; height:22px; display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:bold; border:2px solid ${colors.bgPrimary}; box-shadow:0 0 10px ${colors.accentGreen}80; font-family:JetBrains Mono,monospace;">${Number(count) || 0}</div>`,
         iconSize: [22,22]
       })
       window.L.marker(regionCoords[upperCode], {icon: icon}).addTo(markersLayer)
@@ -1169,12 +1201,13 @@ const drawMarkers = () => {
 
 const getServerLink = (server) => {
   const bases = getApiBases()
-  if (bases.length === 0) return `/server/${server.id}`
-  
+  const id = encodeURIComponent(server.id)
+  if (bases.length === 0) return `/server/${id}`
+
   const apiIndex = bases.indexOf(server.source)
-  if (apiIndex === -1 || apiIndex === 0) return `/server/${server.id}`
-  
-  return `/server/${server.id}?apiIndex=${apiIndex}`
+  if (apiIndex === -1 || apiIndex === 0) return `/server/${id}`
+
+  return `/server/${id}?apiIndex=${apiIndex}`
 }
 
 const goToServer = (server) => {
@@ -1189,8 +1222,9 @@ const handleThemeOptionsChanged = (event) => {
 }
 
 onMounted(async () => {
-
+  dashboardMounted = true
   await loadDashboardConfig()
+  if (!dashboardMounted) return
   const rawSavedView = localStorage.getItem(STORAGE.VIEW_PREFERENCE)
   const savedView = normalizeDashboardView(rawSavedView, sysConfig.value.display_mode)
   currentView.value = savedView
@@ -1198,7 +1232,9 @@ onMounted(async () => {
     localStorage.setItem(STORAGE.VIEW_PREFERENCE, savedView)
   }
   await refreshData()
+  if (!dashboardMounted) return
   await nextTick()
+  if (!dashboardMounted) return
   scheduleFilterMeasurement()
   if (window.ResizeObserver && filterWrap.value) {
     filterResizeObserver = new ResizeObserver(scheduleFilterMeasurement)
@@ -1231,6 +1267,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  dashboardMounted = false
+  stopFallbackPolling()
   document.removeEventListener('visibilitychange', handleVisibility)
   document.removeEventListener('click', closeFilterMoreOnOutsideClick)
   window.removeEventListener('theme-options-changed', handleThemeOptionsChanged)

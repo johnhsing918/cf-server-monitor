@@ -205,8 +205,8 @@ const showTurnstileError = (title, desc) => {
     loading.innerHTML = `
       <div class="loading-content">
         <div style="font-size: 48px; margin-bottom: 16px;">⚠️</div>
-        <div class="loading-text" style="color: #f85149;">${title}</div>
-        <div style="font-size: 12px; color: #6b7280; margin-top: 12px; max-width: 480px; text-align: center; line-height: 1.6;">${desc}</div>
+        <div class="loading-text" style="color: #f85149;">${escapeHtml(title)}</div>
+        <div style="font-size: 12px; color: #6b7280; margin-top: 12px; max-width: 480px; text-align: center; line-height: 1.6;">${escapeHtml(desc)}</div>
       </div>
     `
   }
@@ -241,8 +241,8 @@ const renderStartupTurnstile = async (siteKey, apiIndex) => {
         loading.innerHTML = `
           <div class="loading-content">
             <div style="font-size: 48px; margin-bottom: 16px;">❌</div>
-            <div class="loading-text" style="color: #f85149;">${trans().verificationFailed}</div>
-            <div style="font-size: 12px; color: #6b7280; margin-top: 8px;">${trans().refreshToRetry}</div>
+            <div class="loading-text" style="color: #f85149;">${escapeHtml(trans().verificationFailed)}</div>
+            <div style="font-size: 12px; color: #6b7280; margin-top: 8px;">${escapeHtml(trans().refreshToRetry)}</div>
           </div>
         `
       }
@@ -255,8 +255,8 @@ const renderStartupTurnstile = async (siteKey, apiIndex) => {
       loading.innerHTML = `
         <div class="loading-content">
           <div style="font-size: 48px; margin-bottom: 16px;">❌</div>
-          <div class="loading-text" style="color: #f85149;">${trans().verificationError}</div>
-          <div style="font-size: 12px; color: #6b7280; margin-top: 8px;">${trans().refreshToRetry}</div>
+          <div class="loading-text" style="color: #f85149;">${escapeHtml(trans().verificationError)}</div>
+          <div style="font-size: 12px; color: #6b7280; margin-top: 8px;">${escapeHtml(trans().refreshToRetry)}</div>
         </div>
       `
     }
@@ -274,7 +274,13 @@ async function initApp() {
 
   const isMultipleMode = hasMultipleApiBases()
   const currentHash = window.location.hash || ''
-  const isAdmin = isAdminPath() || currentHash.startsWith('#admin') || currentHash.startsWith('#/admin')
+  const isAdmin = isAdminPath() || /^#\/?admin(?:[/?]|$)/.test(currentHash)
+  if (isAdmin) {
+    // Admin must never sit behind the public splash/prepaint.
+    document.documentElement.classList.add('koala-admin')
+    document.getElementById('koala-prepaint')?.remove()
+    document.getElementById('koala-intro-v37')?.remove()
+  }
 
   // 多站模式公开页面：一次 getAll 获取所有站点配置，检查 Turnstile key 是否可共享。
   let config
@@ -344,14 +350,16 @@ async function initApp() {
   app.provide('appConfig', config || {})
   app.use(router)
   app.mount('#app').$nextTick(() => {
-    if (!isAdmin && !config.is_public && !config.authorization) {
+    // Re-check at redirect time: the user may have navigated to admin
+    // while config was loading (history race).
+    const nowAdmin = isAdminPath() || /^#\/?admin(?:[/?]|$)/.test(window.location.hash || '')
+    if (!nowAdmin && !config.is_public && !config.authorization) {
       window.location.replace(ADMIN_ENTRY_URL)
     }
     const loading = document.getElementById('loading')
     if (loading) {
-      setTimeout(() => {
-        loading.remove()
-      }, 1000)
+      if (nowAdmin) loading.remove()
+      else setTimeout(() => { loading.remove() }, 1000)
     }
   })
 }

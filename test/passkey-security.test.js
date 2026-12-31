@@ -164,7 +164,7 @@ test('Passkey registration and authentication enforce WebAuthn security', { skip
     }, { authenticated: true }));
   });
 
-  await t.test('warm login options use one D1 batch while preserving registered credentials', async () => {
+  await t.test('warm login options use one D1 batch and empty allowCredentials (discoverable, no credential enumeration)', async () => {
     const originalBatch = db.batch;
     const originalPrepare = db.prepare;
     let batches = 0;
@@ -189,7 +189,9 @@ test('Passkey registration and authentication enforce WebAuthn security', { skip
       assert.equal(begin.status, 200, JSON.stringify(begin));
       assert.equal(batches, 1);
       assert.equal(directQueries, 0, 'preparing the prompt should not make serial D1 calls');
-      assert.ok(begin.body.options.allowCredentials.some(credential => credential.id === auth.id));
+      assert.deepEqual(begin.body.options.allowCredentials, [],
+        'login options must not enumerate registered credential IDs');
+      assert.equal(JSON.stringify(begin.body).includes(auth.id), false);
       assert.equal(begin.body.options.userVerification, 'required');
       const persisted = await originalPrepare.call(db, 'SELECT challenge FROM passkey_challenges WHERE id = ?')
         .bind(begin.body.challengeId).first();

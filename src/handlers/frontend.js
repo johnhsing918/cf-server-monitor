@@ -4,6 +4,7 @@ import {
   THEME_ASSET_CACHE_TTL_SECONDS,
   THEME_COMMIT_CACHE_TTL_SECONDS
 } from '../utils/config.js';
+import { isSafeImageUrl } from '../utils/csp.js';
 import {
   parseCspOrigins,
   buildApiDomainsWithWs,
@@ -83,7 +84,7 @@ function injectTitle(html, title) {
 
 function injectFavicon(html, favicon) {
   const value = String(favicon || '').trim();
-  if (!value) return html;
+  if (!value || !isSafeImageUrl(value)) return html;
 
   const safeFavicon = escapeHtml(value);
   // iOS 添加到主屏幕只认 apple-touch-icon，且不支持 ico/svg，因此复用同一地址（应为 png）。
@@ -344,8 +345,16 @@ async function fetchWithCache(rawUrl, contentType, workerCacheUrl, workerCacheTt
   }
 
   const originResponse = await fetch(rawUrl, {
-    headers: { 'User-Agent': 'CFSM-Theme-Proxy' }
+    headers: { 'User-Agent': 'CFSM-Theme-Proxy' },
+    signal: AbortSignal.timeout(8000),
+    redirect: 'error'
   });
+  const declaredLength = Number(originResponse.headers.get('Content-Length'));
+  if (Number.isFinite(declaredLength) && declaredLength > 20 * 1024 * 1024) {
+    return new Response('Theme file too large', {
+      status: 502, headers: { 'Content-Type': 'text/plain;charset=UTF-8' }
+    });
+  }
 
   if (!originResponse.ok) {
     return new Response('Theme file not found', {
@@ -399,6 +408,10 @@ async function serveThemeAsset(request, themeUrl) {
   );
   const headers = new Headers(response.headers);
   headers.set('X-CFSM-Theme-Asset', '1');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  if (assetPath.toLowerCase().endsWith('.svg') || assetPath.toLowerCase().endsWith('.html')) {
+    headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
+  }
   if (response.ok) {
     headers.set('Cache-Control', getThemeAssetBrowserCacheControl(parsedTheme));
   }
@@ -422,7 +435,9 @@ async function loadThemeIndex(themeUrl) {
   );
 
   if (!response.ok) return null;
-  return normalizeThemeAssetUrls(await response.text());
+  const html = await response.text();
+  if (html.length > 2 * 1024 * 1024) return null;
+  return normalizeThemeAssetUrls(html);
 }
 
 function buildHtmlResponse(html, settings, request, env = {}, previewThemeUrl = '') {
@@ -433,7 +448,8 @@ function buildHtmlResponse(html, settings, request, env = {}, previewThemeUrl = 
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-    'Content-Security-Policy': rendered.csp
+    'Content-Security-Policy': rendered.csp,
+    'Cache-Control': 'no-cache'
   });
 
   if (previewThemeUrl) {

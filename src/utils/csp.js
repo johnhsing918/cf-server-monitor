@@ -67,7 +67,10 @@ export function buildApiDomainsWithWs(rawApiDomains) {
 }
 
 export function buildCspHeader({ staticDomains = [], apiDomains = [] } = {}) {
-  const imgSources = ["'self'", TURNSTILE_DOMAIN, RAW_GITHUB_DOMAIN, ...KOALA_ASSET_DOMAINS, ...staticDomains, 'data:'];
+  // custom_bg / favicon may point at any https image host (admin-configured);
+  // images cannot execute script, so https: is safe here and avoids admins
+  // widening script-src just to show a background.
+  const imgSources = ["'self'", 'https:', 'data:', 'blob:'];
   return [
     buildDirective('default-src', ["'self'"]),
     buildDirective('script-src', ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, INSIGHTS_DOMAIN, ...KOALA_ASSET_DOMAINS, ...staticDomains]),
@@ -80,7 +83,9 @@ export function buildCspHeader({ staticDomains = [], apiDomains = [] } = {}) {
     buildDirective('frame-ancestors', ["'none'"]),
     buildDirective('form-action', ["'self'"]),
     buildDirective('object-src', ["'none'"]),
-    buildDirective('base-uri', ["'self'"])
+    buildDirective('base-uri', ["'self'"]),
+    buildDirective('worker-src', ["'self'", 'blob:']),
+    buildDirective('manifest-src', ["'self'"])
   ].join(';');
 }
 
@@ -102,21 +107,37 @@ export function injectApiBase(html, apiBases) {
   return `${meta}\n${html}`;
 }
 
+export function isSafeImageUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw || raw.length > 2048 || /[\s<>"'\\]/.test(raw)) return false;
+  if (raw.startsWith('data:image/')) {
+    // Raster data URIs only; data:image/svg+xml can carry script.
+    return /^data:image\/(png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/.test(raw) && raw.length <= 512 * 1024;
+  }
+  try {
+    if (raw.startsWith('/') && !raw.startsWith('//')) return true;
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password;
+  } catch (_) { return false; }
+}
+
 function escapeCssUrl(value) {
-  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '\\"');
+  // JSON string escaping covers quotes/backslash/control chars; additionally
+  // neutralise '<' so a URL can never break out of the <style> element.
+  return JSON.stringify(String(value)).slice(1, -1).replace(/</g, '\\3c ');
 }
 
 function buildBodyBackgroundRule(safeUrl) {
-  return `body{background-image:url('${safeUrl}') !important;background-size:cover !important;background-attachment:fixed !important;background-position:center !important;background-repeat:no-repeat !important;}`;
+  return `body{background-image:url("${safeUrl}") !important;background-size:cover !important;background-attachment:fixed !important;background-position:center !important;background-repeat:no-repeat !important;}`;
 }
 
 function buildMobileFixedBackgroundRules(safeUrl) {
-  return `body{position:relative;min-height:100vh;background-image:none !important;background-color:transparent !important;background-attachment:scroll !important;}body::after{content:"";position:fixed;top:0;left:0;width:100%;height:100vh;height:100lvh;pointer-events:none;z-index:-1;background-image:url('${safeUrl}') !important;background-size:cover !important;background-position:center !important;background-repeat:no-repeat !important;}html{background-color:var(--bg-primary,#0d1117) !important;}`;
+  return `body{position:relative;min-height:100vh;background-image:none !important;background-color:transparent !important;background-attachment:scroll !important;}body::after{content:"";position:fixed;top:0;left:0;width:100%;height:100vh;height:100lvh;pointer-events:none;z-index:-1;background-image:url("${safeUrl}") !important;background-size:cover !important;background-position:center !important;background-repeat:no-repeat !important;}html{background-color:var(--bg-primary,#0d1117) !important;}`;
 }
 
 export function buildBackgroundStyle(url, mobileUrl = '') {
-  const desktop = String(url || '').trim();
-  const mobile = String(mobileUrl || '').trim();
+  const desktop = isSafeImageUrl(url) ? String(url).trim() : '';
+  const mobile = isSafeImageUrl(mobileUrl) ? String(mobileUrl).trim() : '';
   if (!desktop && !mobile) return '';
 
   const rules = [];

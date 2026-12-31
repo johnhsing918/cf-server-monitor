@@ -14,6 +14,10 @@ import {
 } from '../middleware/auth.js';
 import { verifyTurnstileToken } from '../utils/common.js';
 import { createSuccessResponse, createBadRequestResponse, createErrorResponse, AppError } from '../utils/errors.js';
+import { authRateScope, checkAuthRateLimit, recordAuthFailure, clearAuthFailures, tooManyRequestsResponse, deriveSecret } from '../utils/security.js';
+
+export const MAX_PASSKEY_CREDENTIALS = 10;
+const ALLOWED_TRANSPORTS = new Set(['usb', 'nfc', 'ble', 'internal', 'hybrid', 'smart-card']);
 
 // WebAuthn ceremonies are restricted to the Worker origin. In particular, never
 // derive an allowed origin from the untrusted Origin header or forwarded headers.
@@ -102,7 +106,7 @@ async function loginRateScope(request, env, windowStart) {
       }
     }
   }
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.API_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(deriveSecret(env.API_SECRET || '', 'passkey-rate')), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const digest = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${windowStart}:${ip}`));
   return `ip:${toB64(new Uint8Array(digest))}`;
 }
@@ -161,19 +165,36 @@ async function consumeChallenge(db, id, kind, origin, session = '') {
   `).bind(id, kind, origin, session, Date.now()).first();
 }
 
-async function verifyCurrentPassword(data, env, sys) {
-  if (typeof data.password !== 'string' || !data.password) return false;
+async function verifyCurrentPassword(data, env, sys, request) {
+  if (typeof data.password !== 'string' || !data.password || data.password.length > 256) return false;
+  const scope = request ? authRateScope(env, 'passkey-password', request, adminUsername(env, sys)) : null;
+  if (scope) {
+    const rate = await checkAuthRateLimit(env.DB, scope, 10, 15 * 60 * 1000);
+    if (!rate.allowed) return false;
+  }
   const username = adminUsername(env, sys);
-  return (await validateCredentials(username, data.password, env, sys)).valid;
+  const valid = (await validateCredentials(username, data.password, env, sys)).valid;
+  if (scope) {
+    if (valid) await clearAuthFailures(env.DB, scope);
+    else await recordAuthFailure(env.DB, scope, 10, 15 * 60 * 1000);
+  }
+  return valid;
 }
 
 function credentialDescriptorsQuery(db, rpID) {
   return db.prepare('SELECT id, transports FROM passkey_credentials WHERE rp_id = ? ORDER BY created_at').bind(rpID);
 }
 
+function parseTransports(raw) {
+  try {
+    const parsed = Array.isArray(raw) ? raw : JSON.parse(raw || '[]');
+    return Array.isArray(parsed)
+      ? parsed.filter(t => ALLOWED_TRANSPORTS.has(t)).slice(0, 6) : [];
+  } catch (_) { return []; }
+}
 function credentialDescriptorsFromResult(result) {
-  const rows = result.results || [];
-  return rows.map(row => ({ id: row.id, transports: JSON.parse(row.transports) }));
+  const rows = (result.results || []).slice(0, MAX_PASSKEY_CREDENTIALS);
+  return rows.map(row => ({ id: row.id, transports: parseTransports(row.transports) }));
 }
 
 async function credentialDescriptors(db, rpID) {
@@ -201,8 +222,11 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
     if (turnstileEnabled && !hasAppPasswordAccess(request, sys) && !await verifyTurnstileToken(request.headers.get('X-Turnstile-Token'), sys?.turnstile_secret_key || '')) {
       return createErrorResponse(new AppError('verificationFailed', 403));
     }
-    // Prepare a fresh challenge locally, then persist it and fetch the allowed
-    // credentials in one D1 round trip before opening the device prompt.
+    // Prepare a fresh challenge locally, then persist it in one D1 round trip
+    // before opening the device prompt. Login is discoverable-credential only:
+    // allowCredentials stays empty so this unauthenticated endpoint never
+    // enumerates registered credential IDs; verify looks the credential up
+    // by the ID the authenticator returns.
     const challenge = crypto.getRandomValues(new Uint8Array(32));
     const now = Date.now();
     const windowStart = Math.floor(now / LOGIN_CHALLENGE_WINDOW_MS) * LOGIN_CHALLENGE_WINDOW_MS;
@@ -224,8 +248,7 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
         INSERT INTO passkey_login_rate (scope, window_start, issued)
         SELECT ?, ?, 1 WHERE EXISTS (SELECT 1 FROM passkey_challenges WHERE id = ?)
         ON CONFLICT(scope) DO UPDATE SET issued = issued + 1
-      `).bind(ipScope, windowStart, id),
-      credentialDescriptorsQuery(db, rpID)
+      `).bind(ipScope, windowStart, id)
     ]);
     if (!results[2].meta?.changes) {
       return new Response(JSON.stringify({ error: 'passkeyRateLimited', code: 429 }), {
@@ -238,12 +261,19 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
       challenge,
       userVerification: 'required',
       timeout: CEREMONY_TIMEOUT_MS,
-      allowCredentials: credentialDescriptorsFromResult(results[4])
+      allowCredentials: []
     });
     return createSuccessResponse({ options, challengeId: id });
   }
 
   if (data.action === 'passkey_login_verify') {
+    const rateScope = authRateScope(env, 'passkey-verify', request);
+    const rate = await checkAuthRateLimit(db, rateScope, 20, 15 * 60 * 1000);
+    if (!rate.allowed) return tooManyRequestsResponse(rate.retryAfterSeconds);
+    if (typeof data.credential?.id !== 'string' || data.credential.id.length > 512) {
+      await recordAuthFailure(db, rateScope, 20, 15 * 60 * 1000);
+      return createBadRequestResponse('passkeyVerificationFailed');
+    }
     const challenge = await consumeChallenge(db, data.challengeId, 'login', origin);
     if (!challenge) return createBadRequestResponse('passkeyChallengeInvalid');
     if (!isSameOriginClientData(data.credential)) return createBadRequestResponse('passkeyVerificationFailed');
@@ -261,7 +291,7 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
           id: row.id,
           publicKey: fromB64(row.public_key),
           counter: row.counter,
-          transports: JSON.parse(row.transports)
+          transports: parseTransports(row.transports)
         }
       });
     } catch (_) { return createBadRequestResponse('passkeyVerificationFailed'); }
@@ -272,16 +302,21 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
       WHERE id = ? AND rp_id = ? AND counter = ?
     `).bind(counter, Date.now(), row.id, rpID, row.counter).run();
     if (!updated.meta?.changes) return createBadRequestResponse('passkeyVerificationFailed');
+    await clearAuthFailures(db, rateScope);
     return loginResponse(request, sys, await generateToken(env, sys));
   }
 
   if (data.action === 'passkey_list') {
-    const rows = (await db.prepare('SELECT id, name, created_at, last_used_at FROM passkey_credentials WHERE rp_id = ? ORDER BY created_at').bind(rpID).all()).results || [];
+    const rows = (await db.prepare('SELECT id, name, created_at, last_used_at FROM passkey_credentials WHERE rp_id = ? ORDER BY created_at LIMIT ?').bind(rpID, MAX_PASSKEY_CREDENTIALS).all()).results || [];
     return createSuccessResponse({ credentials: rows });
   }
 
   if (data.action === 'passkey_register_options') {
-    if (!await verifyCurrentPassword(data, env, sys)) return createBadRequestResponse('invalidCredentials');
+    if (!await verifyCurrentPassword(data, env, sys, request)) return createBadRequestResponse('invalidCredentials');
+    const countRow = await db.prepare('SELECT COUNT(*) AS total FROM passkey_credentials WHERE rp_id = ?').bind(rpID).first();
+    if (Number(countRow?.total) >= MAX_PASSKEY_CREDENTIALS) {
+      return createBadRequestResponse('passkeyLimitReached');
+    }
     const userName = adminUsername(env, sys);
     const options = await generateRegistrationOptions({
       rpName: 'CF Server Monitor', rpID, userID: new TextEncoder().encode('cfsm-admin'),
@@ -314,14 +349,18 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
     const name = String(data.name || 'Passkey').trim().slice(0, 80) || 'Passkey';
     const inserted = await db.prepare(`
       INSERT INTO passkey_credentials (id, rp_id, public_key, counter, transports, name, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
-    `).bind(cred.id, rpID, toB64(cred.publicKey), cred.counter, JSON.stringify(cred.transports || []), name, Date.now()).run();
+      SELECT ?, ?, ?, ?, ?, ?, ?
+      WHERE (SELECT COUNT(*) FROM passkey_credentials WHERE rp_id = ?) < ?
+      ON CONFLICT(id) DO NOTHING
+    `).bind(cred.id, rpID, toB64(cred.publicKey), cred.counter,
+      JSON.stringify(parseTransports(cred.transports || [])), name, Date.now(),
+      rpID, MAX_PASSKEY_CREDENTIALS).run();
     if (!inserted.meta?.changes) return createBadRequestResponse('passkeyVerificationFailed');
     return createSuccessResponse({ success: true });
   }
 
   if (data.action === 'passkey_delete') {
-    if (!await verifyCurrentPassword(data, env, sys)) return createBadRequestResponse('invalidCredentials');
+    if (!await verifyCurrentPassword(data, env, sys, request)) return createBadRequestResponse('invalidCredentials');
     await db.prepare('DELETE FROM passkey_credentials WHERE id = ? AND rp_id = ?').bind(String(data.id || ''), rpID).run();
     return createSuccessResponse({ success: true });
   }

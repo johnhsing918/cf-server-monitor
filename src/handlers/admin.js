@@ -1,11 +1,14 @@
-import { buildAuthCookie, buildClearAuthCookie, buildUaCookie, buildClearUaCookie, checkAuth, simpleAuthResponse, validateCredentials, generateToken, hasAppPasswordAccess } from '../middleware/auth.js';
+import { buildAuthCookie, buildClearAuthCookie, buildUaCookie, buildClearUaCookie, checkAuth, simpleAuthResponse, validateCredentials, generateToken, hasAppPasswordAccess, hashAppPassword, APP_PASSWORD_HEADER } from '../middleware/auth.js';
 import { getLatestMetricsForAllServers } from '../database/schema.js';
 import { getAllServers, clearServersListCache } from '../utils/cache.js';
 import { clearAppearanceSettingsCache, isValidThemeOptions, isWssReportConfigured, isWssReportEnabled, normalizeBooleanSetting, normalizeDefaultLanguage, normalizeDisplayMode, normalizeExpireNotificationTime, normalizeExpireReminder, normalizeFrontendWsTimeoutMinutes, normalizeLongHistoryPoints, normalizeNotificationLanguage, normalizeNotificationTemplate, normalizeNotificationTimezone, normalizeNotificationWebhookBody, normalizeNotificationWebhookFormat, normalizeNotificationWebhookHeaders, normalizeNotificationWebhookMethod, normalizePreferredTheme, normalizeResourceAlertRules, normalizeTgNotify, normalizeWssReportHours, saveSiteOptions, saveAppearanceOptions, saveThemeOptions, validateAppPassword, validateUserAgent, SITE_FIELDS, APPEARANCE_FIELDS, IMPORTABLE_SITE_FIELDS, IMPORTABLE_APPEARANCE_FIELDS, loadSiteSettings, loadAppearanceOptions } from '../utils/settings.js';
 import { mergeMetricsIntoServer } from '../utils/metrics.js';
 import { normalizePctOrNull } from '../utils/traffic.js';
 import { verifyTurnstileToken, hashPassword } from '../utils/common.js';
-import { AppError, createSuccessResponse, createBadRequestResponse, createUnauthorizedResponse, createErrorResponse } from '../utils/errors.js';
+import { AppError, createSuccessResponse, createBadRequestResponse, createUnauthorizedResponse, createErrorResponse, createPayloadTooLargeResponse } from '../utils/errors.js';
+import { authRateScope, checkAuthRateLimit, recordAuthFailure, clearAuthFailures, tooManyRequestsResponse, readJsonLimited, BodyTooLargeError, perServerAgentSecret, sanitizeErrorMessage } from '../utils/security.js';
+import { isSafeImageUrl } from '../utils/csp.js';
+import { normalizeTrafficLimitGb } from '../utils/traffic.js';
 import { addServerColumns } from '../database/updateDatabase.js';
 import { clearResourceAlertState, isSmtpNotificationTarget, sendNotification } from '../services/notification.js';
 import { getNotificationMessages } from '../services/notificationMessages.js';
@@ -240,7 +243,8 @@ async function validateThemeUrlAvailable(themeUrl) {
   try {
     const res = await fetch(rawIndexUrl, {
       method: 'GET',
-      headers: { 'User-Agent': 'CFSM-Theme-Validate' }
+      headers: { 'User-Agent': 'CFSM-Theme-Validate' },
+      signal: AbortSignal.timeout(5000)
     });
     return res.ok;
   } catch (_) {
@@ -249,23 +253,33 @@ async function validateThemeUrlAvailable(themeUrl) {
 }
 
 async function deleteServer(db, id) {
-  try {
-    const stmt1 = db.prepare(`PRAGMA foreign_key_list(metrics_history)`);
-    const result1 = await stmt1.all();
-    if (result1.results.length > 0) {
-      await db.prepare('DELETE FROM metrics_history WHERE server_id = ?').bind(id).run();
-    }
-
-    const stmt2 = db.prepare(`PRAGMA foreign_key_list(metrics_history_old)`);
-    const result2 = await stmt2.all();
-    if (result2.results.length > 0) {
-      await db.prepare('DELETE FROM metrics_history_old WHERE server_id = ?').bind(id).run();
-    }
-
-    await db.prepare('DELETE FROM servers WHERE id = ?').bind(id).run();
-  } catch (err) {
-    throw err;
+  // Always delete history rows: the tables have no FK in practice, and the
+  // old FK-gated delete left rows behind that a reused history_partition_id
+  // would then expose as the new server's history (v81 #26).
+  const statements = [];
+  for (const table of ['metrics_history', 'metrics_history_old']) {
+    const exists = await db.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name = ?"
+    ).bind(table).first();
+    if (exists) statements.push(db.prepare(`DELETE FROM ${table} WHERE server_id = ?`).bind(id));
   }
+  statements.push(db.prepare('DELETE FROM servers WHERE id = ?').bind(id));
+  if (typeof db.batch === 'function') await db.batch(statements);
+  else for (const stmt of statements) await stmt.run();
+}
+
+async function notifyServerDeleted(env, ctx, id) {
+  if (!env?.METRICS_BROADCASTER) return;
+  const task = (async () => {
+    try {
+      const stub = env.METRICS_BROADCASTER.get(env.METRICS_BROADCASTER.idFromName('global'));
+      await stub.fetch('http://internal/server-deleted', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serverId: id })
+      });
+    } catch (_) {}
+  })();
+  if (ctx?.waitUntil) ctx.waitUntil(task); else await task;
 }
 
 function getUtcTodayRange() {
@@ -302,7 +316,8 @@ async function cloudflareGraphql(query, variables, token) {
       'Authorization': `Bearer ${token}`,
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify({ query, variables })
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(10000)
   });
   const data = await response.json();
   if (!response.ok || data.errors) {
@@ -481,12 +496,19 @@ async function getD1DailyUsage(token, accountId) {
   };
 }
 
+const LOGIN_RATE_LIMIT = 10;
+const LOGIN_RATE_WINDOW_MS = 15 * 60 * 1000;
+
 async function handleLoginAction({ request, env, sys, data }) {
   const { username, password } = data;
 
-  if (!username || !password) {
+  if (!username || !password || typeof username !== 'string' || typeof password !== 'string' ||
+      username.length > 128 || password.length > 256) {
     return createBadRequestResponse('missingCredentials');
   }
+  const rateScope = authRateScope(env, 'login', request, username);
+  const rate = await checkAuthRateLimit(env.DB, rateScope, LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_MS);
+  if (!rate.allowed) return tooManyRequestsResponse(rate.retryAfterSeconds);
 
   const turnstileEnabled = sys && (sys.turnstile_enabled === 'true' || sys.turnstile_enabled === true);
   const turnstileLoginEnabled = sys && (sys.turnstile_login_enabled === 'true' || sys.turnstile_login_enabled === true);
@@ -508,8 +530,10 @@ async function handleLoginAction({ request, env, sys, data }) {
   const credentialResult = await validateCredentials(username, password, env, sys);
 
   if (!credentialResult.valid) {
+    await recordAuthFailure(env.DB, rateScope, LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW_MS);
     return createUnauthorizedResponse('invalidCredentials');
   }
+  await clearAuthFailures(env.DB, rateScope);
 
   if (credentialResult.needsPasswordUpgrade) {
     try {
@@ -538,7 +562,19 @@ async function handleLoginAction({ request, env, sys, data }) {
   }
 }
 
-function handleLogoutAction({ request }) {
+async function bumpTokenVersion(env, sys) {
+  const next = String((Number(sys?.token_version) || 1) + 1);
+  await saveSiteOptions(env.DB, { token_version: next });
+  if (sys) sys.token_version = next;
+  return next;
+}
+
+async function handleLogoutAction({ request, env, sys }) {
+  // Revoke server-side too: bumping token_version invalidates every issued
+  // JWT (single-admin panel), not just this browser's cookie.
+  try {
+    if (env?.DB && await checkAuth(request, env, sys)) await bumpTokenVersion(env, sys);
+  } catch (e) { console.error('logout revoke failed:', e?.message || e); }
   return createSuccessResponseWithCookies({
     success: true
   }, [
@@ -546,6 +582,26 @@ function handleLogoutAction({ request }) {
     buildClearUaCookie(request),
     buildClearThemePreviewAuthCookie(request)
   ]);
+}
+
+async function handleRevokeSessionsAction({ request, env, sys }) {
+  await bumpTokenVersion(env, sys);
+  const token = await generateToken(env, sys);
+  return createSuccessResponseWithCookies({ success: true, token }, [
+    buildAuthCookie(request, token),
+    buildUaCookie(request, sys?.ua)
+  ]);
+}
+
+async function handleGetAgentSecretAction({ env, data }) {
+  const id = String(data?.id || '').trim();
+  if (!isValidUUID(id)) return createBadRequestResponse('invalidServerId');
+  const server = await env.DB.prepare('SELECT id FROM servers WHERE id = ?').bind(id).first();
+  if (!server) return createBadRequestResponse('serverNotFound');
+  // Per-server derived secret: leaking one agent's secret no longer exposes
+  // the global API_SECRET or other agents. Legacy global secret still works
+  // for existing agents until they are reinstalled with this value.
+  return createSuccessResponse({ success: true, id, agent_secret: perServerAgentSecret(env, id) });
 }
 
 function handleClearThemePreviewAuthAction({ request }) {
@@ -564,20 +620,33 @@ const PUBLIC_ADMIN_ACTION_HANDLERS = {
   clear_theme_preview_auth: handleClearThemePreviewAuthAction
 };
 
+export const SECRET_SETTING_FIELDS = ['tg_bot_token', 'turnstile_secret_key',
+  'cloudflare_token', 'notification_webhook_headers', 'app_password'];
+export const SECRET_MASK = '__cfsm_secret_configured__';
+
 export function sanitizeAdminSettings(fullSettings = {}) {
-  const { jwt_secret, password, ...safeSettings } = fullSettings || {};
+  const { jwt_secret, password, token_version, ...safeSettings } = fullSettings || {};
+  const configured = {};
+  for (const field of SECRET_SETTING_FIELDS) {
+    configured[`${field}_configured`] = Boolean(String(safeSettings[field] || '').trim());
+    if (configured[`${field}_configured`]) safeSettings[field] = SECRET_MASK;
+    else if (field in safeSettings) safeSettings[field] = '';
+  }
   return {
     ...safeSettings,
+    ...configured,
     password_configured: Boolean(String(password || '').trim())
   };
 }
 
 async function handleGetSettingsAction({ env, sys, loadFullSettings }) {
   const fullSettings = loadFullSettings ? await loadFullSettings() : sys;
+  // api_secret is never returned (v81 #2/#17); install commands use the
+  // per-server secret from get_agent_secret instead.
   return createSuccessResponse({
     success: true,
     settings: sanitizeAdminSettings(fullSettings),
-    api_secret: env.API_SECRET
+    api_secret_configured: Boolean(env.API_SECRET)
   });
 }
 
@@ -691,10 +760,12 @@ async function handleListAction({ env, data }) {
 }
 
 async function handleD1UsageAction({ data, sys }) {
-  const hasCloudflareToken = Object.prototype.hasOwnProperty.call(data, 'cloudflare_token');
-  const hasCloudflareAccountId = Object.prototype.hasOwnProperty.call(data, 'cloudflare_account_id');
-  const cloudflareToken = hasCloudflareToken ? data.cloudflare_token : (sys?.cloudflare_token || '');
-  const cloudflareAccountId = hasCloudflareAccountId ? data.cloudflare_account_id : (sys?.cloudflare_account_id || '');
+  const rawToken = data.cloudflare_token;
+  const cloudflareToken = (rawToken && rawToken !== SECRET_MASK) ? rawToken : (sys?.cloudflare_token || '');
+  const cloudflareAccountId = data.cloudflare_account_id || (sys?.cloudflare_account_id || '');
+  if (String(cloudflareToken).length > 512 || !/^[A-Za-z0-9_-]{0,64}$/.test(String(cloudflareAccountId))) {
+    return createBadRequestResponse('invalidCloudflareCredentials');
+  }
 
   try {
     const usage = await getD1DailyUsage(String(cloudflareToken || '').trim(), String(cloudflareAccountId || '').trim());
@@ -708,7 +779,11 @@ async function handleD1UsageAction({ data, sys }) {
   }
 }
 
-async function handleSendTestNotificationAction({ data }) {
+async function handleSendTestNotificationAction({ data, sys }) {
+  if (data.tg_bot_token === SECRET_MASK) data = { ...data, tg_bot_token: sys?.tg_bot_token || '' };
+  if (data.notification_webhook_headers === SECRET_MASK) {
+    data = { ...data, notification_webhook_headers: sys?.notification_webhook_headers || '' };
+  }
   const {
     tg_bot_token,
     tg_chat_id,
@@ -759,11 +834,11 @@ async function handleSendTestNotificationAction({ data }) {
     if(result) {
       console.warn('Test notification failed:', result);
       // 附带具体失败原因，前端 i18n 未命中时会原样展示（不含密码等敏感信息）
-      return createBadRequestResponse(`testNotificationFailed: ${result}`);
+      return createBadRequestResponse(`testNotificationFailed: ${sanitizeErrorMessage(result)}`);
     }
     return createSuccessResponse({ success: true, message: 'testNotificationSent' });
   } catch (e) {
-    return createBadRequestResponse(`testNotificationFailed: ${e?.message || e}`);
+    return createBadRequestResponse(`testNotificationFailed: ${sanitizeErrorMessage(e?.message || e)}`);
   }
 }
 
@@ -773,12 +848,36 @@ const AUTHENTICATED_ADMIN_ACTION_HANDLERS = {
   passkey_register_verify: handlePasskeyAction,
   passkey_delete: handlePasskeyAction,
   get_settings: handleGetSettingsAction,
+  get_agent_secret: handleGetAgentSecretAction,
+  revoke_sessions: handleRevokeSessionsAction,
   start_theme_preview: handleStartThemePreviewAction,
   save_theme_options: handleSaveThemeOptionsAction,
   list: handleListAction,
   d1_usage: handleD1UsageAction,
   send_test_notification: handleSendTestNotificationAction
 };
+
+// 服务器导出字段白名单（v81 residual）：只导出可迁移的配置字段。内部状态
+// （traffic_alert_state/history_partition_id/timestamp）与未来新增的任何列
+// （含可能的密钥列）默认不进备份文件，新增可迁移字段必须显式加入此表。
+export const EXPORTABLE_SERVER_FIELDS = [
+  'id', 'name', 'server_group', 'region', 'tags', 'note', 'price',
+  'billing_cycle', 'auto_renewal', 'currency', 'expire_date', 'traffic_limit',
+  'traffic_calc_type', 'traffic_alert_percent', 'interface', 'reset_day',
+  'collect_interval', 'report_interval', 'wss_report_interval',
+  'connection_mode', 'ping_mode', 'auto_update', 'custom_ct', 'custom_cu',
+  'custom_cm', 'custom_bd', 'node_1', 'node_2', 'node_3', 'node_4',
+  'rx_correction', 'tx_correction', 'offline_notify_disabled', 'is_hidden',
+  'sort_order'
+];
+
+export function pickExportableServer(server = {}) {
+  const picked = {};
+  for (const field of EXPORTABLE_SERVER_FIELDS) {
+    if (server[field] !== undefined) picked[field] = server[field];
+  }
+  return picked;
+}
 
 // 导出时只取与部署无关的站点/外观字段，避免把凭据和环境绑定配置写进备份文件。
 function pickExportableSettings(siteSettings = {}, appearanceSettings = {}) {
@@ -831,6 +930,16 @@ async function applyImportedSettings({ env, sys, settings }) {
     }
   }
 
+  for (const field of SECRET_SETTING_FIELDS) {
+    if (site.picked[field] === SECRET_MASK) { delete site.picked[field]; site.ignoredFields.push(field); }
+  }
+  if (site.picked.app_password) {
+    const check = validateAppPassword(site.picked.app_password);
+    if (check.valid && check.value) site.picked.app_password = hashAppPassword(check.value);
+    else if (!String(site.picked.app_password).startsWith('sha256$')) {
+      delete site.picked.app_password; site.ignoredFields.push('app_password');
+    }
+  }
   const siteFields = Object.keys(site.picked);
   const appearanceFields = Object.keys(appearance.picked);
   const ignoredFields = [...new Set([...site.ignoredFields, ...appearance.ignoredFields])];
@@ -857,9 +966,22 @@ async function applyImportedSettings({ env, sys, settings }) {
   };
 }
 
+const ADMIN_MAX_BODY_BYTES = 5 * 1024 * 1024;
+const MAX_SERVERS = 900;
+
 export async function handleAdminAPI(request, env, sys, loadFullSettings = null, ctx = null) {
   try {
-    const data = await request.json();
+    let data;
+    try {
+      data = await readJsonLimited(request, ADMIN_MAX_BODY_BYTES);
+    } catch (e) {
+      if (e instanceof BodyTooLargeError) return createPayloadTooLargeResponse();
+      return createBadRequestResponse('invalidJson');
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data) ||
+        typeof data.action !== 'string' || data.action.length > 64) {
+      return createBadRequestResponse('invalidAction');
+    }
 
     const publicActionHandler = PUBLIC_ADMIN_ACTION_HANDLERS[data.action];
     if (publicActionHandler) {
@@ -876,7 +998,41 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
     }
 
     if (data.action === 'save_settings') {
-      const settings = data.settings || {};
+      const settings = (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings))
+        ? { ...data.settings } : {};
+      // Secrets are redacted in get_settings; the mask means "keep existing".
+      for (const field of SECRET_SETTING_FIELDS) {
+        if (settings[field] === SECRET_MASK) delete settings[field];
+      }
+      // Never let a client write signing/revocation internals.
+      delete settings.jwt_secret;
+      delete settings.token_version;
+      if (settings.password !== undefined && settings.password !== '') {
+        if (typeof settings.password !== 'string' || settings.password.length < 8 || settings.password.length > 256) {
+          return createBadRequestResponse('invalidPassword');
+        }
+      }
+      if (settings.username !== undefined &&
+          (typeof settings.username !== 'string' || !/^[A-Za-z0-9._@-]{1,64}$/.test(settings.username.trim()))) {
+        return createBadRequestResponse('invalidUsername');
+      }
+      const STRING_CAPS = { tg_bot_token: 2048, tg_chat_id: 128, turnstile_site_key: 512,
+        turnstile_secret_key: 512, cloudflare_account_id: 64, cloudflare_token: 512,
+        notification_webhook_url: 2048, custom_ct_name: 64, custom_cu_name: 64,
+        custom_cm_name: 64, custom_bd_name: 64, node_1_name: 64, node_2_name: 64,
+        node_3_name: 64, node_4_name: 64 };
+      for (const [field, cap] of Object.entries(STRING_CAPS)) {
+        if (settings[field] !== undefined &&
+            (typeof settings[field] !== 'string' || settings[field].length > cap)) {
+          return createBadRequestResponse(`invalidSetting:${field}`);
+        }
+      }
+      if (settings.notification_webhook_url) {
+        try {
+          const u = new URL(settings.notification_webhook_url);
+          if (!['https:', 'http:'].includes(u.protocol)) throw new Error('protocol');
+        } catch (_) { return createBadRequestResponse('invalidWebhookUrl'); }
+      }
       if (!String(sys?.password || '').trim() && !String(settings.password || '')) {
         return createBadRequestResponse('passwordRequired');
       }
@@ -890,10 +1046,12 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
 
       // 如果 turnstile_enabled 或 turnstile_login_enabled 开启，验证 turnstile_site_key 和 turnstile_secret_key 都不为空
       if (settings.turnstile_enabled === 'true' || settings.turnstile_enabled === true || settings.turnstile_login_enabled === 'true' || settings.turnstile_login_enabled === true) {
-        if (!settings.turnstile_site_key || settings.turnstile_site_key.trim().length === 0) {
+        const effectiveSiteKey = settings.turnstile_site_key ?? sys?.turnstile_site_key;
+        if (!effectiveSiteKey || String(effectiveSiteKey).trim().length === 0) {
           return createBadRequestResponse('turnstileSiteKeyRequired');
         }
-        if (!settings.turnstile_secret_key || settings.turnstile_secret_key.trim().length === 0) {
+        const effectiveTurnstileSecret = settings.turnstile_secret_key ?? sys?.turnstile_secret_key;
+        if (!effectiveTurnstileSecret || String(effectiveTurnstileSecret).trim().length === 0) {
           return createBadRequestResponse('turnstileSecretKeyRequired');
         }
       }
@@ -954,7 +1112,8 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
         if (!appPasswordResult.valid) {
           return createBadRequestResponse('invalidAppPassword');
         }
-        normalizedAppPassword = appPasswordResult.value;
+        normalizedAppPassword = appPasswordResult.value
+          ? hashAppPassword(appPasswordResult.value) : '';
       }
 
       if (settings.appearance_options !== undefined && (
@@ -987,6 +1146,18 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
                 return createBadRequestResponse('invalidThemeOptionsFormat');
               }
               appearanceOptions[field] = value;
+            } else if (field === 'custom_bg' || field === 'custom_bg_mobile' || field === 'favicon') {
+              if (value !== '' && !isSafeImageUrl(value)) {
+                return createBadRequestResponse('invalidImageUrl');
+              }
+              appearanceOptions[field] = String(value || '');
+            } else if (field === 'site_title') {
+              appearanceOptions[field] = String(value || '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100);
+            } else if (field === 'custom_head' || field === 'custom_script') {
+              if (typeof value !== 'string' || value.length > 20000) {
+                return createBadRequestResponse('invalidCustomCode');
+              }
+              appearanceOptions[field] = value;
             } else {
               appearanceOptions[field] = value;
             }
@@ -1000,6 +1171,7 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
 
       const siteOptions = {};
       for (const field of SITE_FIELDS) {
+        if (field === 'jwt_secret' || field === 'token_version') continue;
         if (settings[field] !== undefined) {
           if (field === 'password') {
             if (settings[field] && settings[field].length > 0) {
@@ -1049,11 +1221,14 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
             siteOptions[field] = normalizedUserAgent;
           } else if (field === 'app_password') {
             siteOptions[field] = normalizedAppPassword;
+          } else if (['is_public','show_price','show_expire','show_tf','turnstile_enabled','turnstile_login_enabled'].includes(field)) {
+            siteOptions[field] = normalizeBooleanSetting(settings[field]);
           } else {
             siteOptions[field] = settings[field];
           }
         }
       }
+      const usernameChanged = settings.username !== undefined && settings.username.trim() !== (sys?.username || '');
       await saveSiteOptions(env.DB, siteOptions);
       // 保存设置后非致命补列：确保 servers 表的告警相关列存在，避免启用月流量阈值后
       // 告警状态因缺列无法持久化而重复发送通知。设置已保存成功，补列失败不回滚、不报错。
@@ -1069,11 +1244,20 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
         await clearResourceAlertState(env.DB);
       }
       Object.assign(sys, shouldSaveAppearanceOptions ? appearanceOptions : {}, siteOptions);
+      const credentialsChanged = Boolean(siteOptions.password) || usernameChanged;
       if (shouldCloseAgentWssReports && (
         settings.wss_report_enabled !== undefined ||
         settings.wss_report_hours !== undefined
       )) {
         scheduleAgentReportModeChanged(env, ctx);
+      }
+      if (credentialsChanged) {
+        await bumpTokenVersion(env, sys);
+        const token = await generateToken(env, sys);
+        return createSuccessResponseWithCookies(
+          { success: true, message: 'updateSuccess', token },
+          [buildAuthCookie(request, token), buildUaCookie(request, sys?.ua)]
+        );
       }
       return createSuccessResponse({
         success: true,
@@ -1091,7 +1275,7 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
       }
       
       const id = crypto.randomUUID();
-      const group = data.server_group || 'Default';
+      const group = String(data.server_group || 'Default').slice(0, 64);
       const region = normalizeServerRegion(data.region);
 
       try {
@@ -1122,17 +1306,17 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
       }
       
       await deleteServer(env.DB, id);
-      
       clearServersListCache();
-      
-      return createSuccessResponse({ 
-        success: true, 
+      await notifyServerDeleted(env, ctx, id);
+      return createSuccessResponse({
+        success: true,
         message: 'serverDeleted'
       });
     } 
     else if (data.action === 'save_order') {
       const { orders } = data;
-      if (!orders || !Array.isArray(orders) || orders.length === 0) {
+      if (!orders || !Array.isArray(orders) || orders.length === 0 || orders.length > MAX_SERVERS ||
+          new Set(orders).size !== orders.length) {
         return createBadRequestResponse('missingSortData');
       }
       
@@ -1198,6 +1382,16 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
         return createBadRequestResponse('invalidTrafficCorrection');
       }
 
+      if (name !== undefined && !isValidName(name)) {
+        return createBadRequestResponse('invalidServerName');
+      }
+      if (traffic_calc_type !== undefined &&
+          !['total', 'ul', 'dl', 'max'].includes(String(traffic_calc_type))) {
+        return createBadRequestResponse('invalidTrafficCalcType');
+      }
+      if (expire_date && !/^\d{4}-\d{2}-\d{2}$/.test(String(expire_date))) {
+        return createBadRequestResponse('invalidExpireDate');
+      }
       const billingData = normalizeServerBillingData({
         price,
         billing_cycle,
@@ -1205,15 +1399,15 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
         currency,
         expire_date
       });
-      
+
       try {
         await env.DB.prepare(`
           UPDATE servers
           SET name = ?, server_group = ?, region = ?, tags = ?, note = ?, price = ?, billing_cycle = ?, auto_renewal = ?, currency = ?, expire_date = ?, traffic_limit = ?, traffic_calc_type = ?, "interface" = ?, reset_day = ?, collect_interval = ?, report_interval = ?, wss_report_interval = ?, connection_mode = ?, ping_mode = ?, auto_update = ?, custom_ct = ?, custom_cu = ?, custom_cm = ?, custom_bd = ?, node_1 = ?, node_2 = ?, node_3 = ?, node_4 = ?, rx_correction = ?, tx_correction = ?, offline_notify_disabled = ?, is_hidden = ?, traffic_alert_percent = ?
           WHERE id = ?
         `).bind(
-          name || '',
-          server_group || 'Default',
+          String(name || '').trim().slice(0, 100),
+          String(server_group || 'Default').slice(0, 64),
           normalizeServerRegion(region),
           safeTags,
           safeNote,
@@ -1222,7 +1416,7 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
           billingData.auto_renewal,
           billingData.currency,
           billingData.expire_date,
-          traffic_limit || '',
+          normalizeTrafficLimitGb(traffic_limit) ? String(normalizeTrafficLimitGb(traffic_limit)) : '',
           traffic_calc_type || 'total',
           networkInterfaces.value,
           normalizedAgentConfig.reset_day,
@@ -1261,7 +1455,7 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
     }
     else if (data.action === 'batch_delete') {
       const { ids } = data;
-      if (!ids || !Array.isArray(ids) || ids.length === 0) {
+      if (!ids || !Array.isArray(ids) || ids.length === 0 || ids.length > MAX_SERVERS) {
         return createBadRequestResponse('selectServersToDelete');
       }
       
@@ -1271,10 +1465,10 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
         }
       }
       
-      for (const id of ids) {
+      for (const id of [...new Set(ids)]) {
         await deleteServer(env.DB, id);
+        await notifyServerDeleted(env, ctx, id);
       }
-      
       clearServersListCache();
       
       return createSuccessResponse({ 
@@ -1286,12 +1480,12 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
     else if (data.action === 'export_servers') {
       try {
         // 顺序读取：settings 走缓存，真正的 D1 查询只有一次，没必要并发打同一连接。
-        const servers = await env.DB.prepare('SELECT * FROM servers ORDER BY sort_order ASC').all();
+        const servers = await env.DB.prepare('SELECT id, name, server_group, region, tags, note, price, billing_cycle, auto_renewal, currency, expire_date, traffic_limit, traffic_calc_type, traffic_alert_percent, "interface", reset_day, collect_interval, report_interval, wss_report_interval, connection_mode, ping_mode, auto_update, custom_ct, custom_cu, custom_cm, custom_bd, node_1, node_2, node_3, node_4, rx_correction, tx_correction, offline_notify_disabled, is_hidden, sort_order FROM servers ORDER BY sort_order ASC').all();
         const siteSettings = await loadSiteSettings(env.DB);
         const appearanceSettings = await loadAppearanceOptions(env.DB);
         return createSuccessResponse({
           success: true,
-          servers: servers.results || [],
+          servers: (servers.results || []).map(pickExportableServer),
           settings: pickExportableSettings(siteSettings, appearanceSettings),
           message: 'serversExported'
         });
@@ -1302,6 +1496,9 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
     }
     else if (data.action === 'import_servers') {
       const { servers: importData, settings: importSettings } = data;
+      if (Array.isArray(importData) && importData.length > MAX_SERVERS) {
+        return createBadRequestResponse('tooManyServersToImport');
+      }
       const hasServers = Array.isArray(importData) && importData.length > 0;
       const hasSettings = Boolean(importSettings) && typeof importSettings === 'object' && !Array.isArray(importSettings);
       // 允许只导入设置（服务器全部重复时也仍然写入设置）
@@ -1363,18 +1560,18 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
           const result = await env.DB.prepare(IMPORT_SERVER_SQL).bind(
             Number(server.history_partition_id) || 0,
             server.id,
-            server.name || '',
-            server.server_group || 'Default',
+            String(server.name || '').slice(0, 100),
+            String(server.server_group || 'Default').slice(0, 64),
             normalizeServerRegion(server.region),
-            server.tags || '',
-            server.note || '',
+            String(server.tags || '').slice(0, 500),
+            String(server.note || '').slice(0, 500),
             billingData.price,
             billingData.billing_cycle,
             billingData.auto_renewal,
             billingData.currency,
             billingData.expire_date,
-            server.traffic_limit || '',
-            server.traffic_calc_type || 'total',
+            normalizeTrafficLimitGb(server.traffic_limit) ? String(normalizeTrafficLimitGb(server.traffic_limit)) : '',
+            ['total','ul','dl','max'].includes(server.traffic_calc_type) ? server.traffic_calc_type : 'total',
             networkInterfaces.value,
             server.reset_day ?? 1,
             server.collect_interval ?? 0,

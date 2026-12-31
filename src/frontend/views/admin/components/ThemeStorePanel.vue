@@ -16,8 +16,8 @@
       <div class="theme-current-card mb-4">
         <div class="theme-current-thumb">
           <img
-            v-if="currentThemeInfo.cover"
-            :src="currentThemeInfo.cover"
+            v-if="getSafeImageUrl(currentThemeInfo.cover)"
+            :src="getSafeImageUrl(currentThemeInfo.cover)"
             :alt="currentThemeLabel"
             class="theme-current-cover"
             @error="handleCoverError"
@@ -43,9 +43,9 @@
           <div class="theme-current-meta">
             <span>{{ currentThemeInfo.builtin ? trans.builtinTheme : trans.themeStoreSourceGithub }}</span>
             <span v-if="currentThemeInfo.commit" class="theme-current-commit">Commit: {{ currentThemeInfo.commit }}</span>
-            <span v-if="currentThemeInfo.githubUrl" class="theme-current-source-group">
+            <span v-if="getSafeExternalUrl(currentThemeInfo.githubUrl)" class="theme-current-source-group">
               <a
-                :href="currentThemeInfo.githubUrl"
+                :href="getSafeExternalUrl(currentThemeInfo.githubUrl)"
                 class="theme-current-source-link"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -139,7 +139,7 @@
 
         <div v-for="theme in visibleThemes" :key="theme.id" class="theme-card" :class="{ active: isCurrentTheme(theme) }">
           <div class="theme-cover-wrap">
-            <img :src="theme.cover" :alt="theme.title" class="theme-cover" @error="handleCoverError" />
+            <img :src="getSafeImageUrl(theme.cover)" :alt="theme.title" class="theme-cover" loading="lazy" referrerpolicy="no-referrer" @error="handleCoverError" />
             <span v-if="isCurrentTheme(theme)" class="theme-active-badge">● {{ trans.themeStoreInUse }}</span>
           </div>
           <div class="theme-info">
@@ -467,7 +467,9 @@ const fetchThemeStoreFromRaw = async () => {
   try {
     const res = await fetch(THEME_STORE_URL, {
       signal: controller.signal,
-      cache: 'no-cache'
+      cache: 'no-cache',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer'
     })
     if (!res.ok) throw new Error(`raw.githubusercontent.com ${res.status}`)
 
@@ -640,7 +642,7 @@ const fetchThemeCommitVersions = async (theme) => {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), GITHUB_FETCH_TIMEOUT_MS)
     try {
-      const res = await fetch(apiUrl.href, { signal: controller.signal })
+      const res = await fetch(apiUrl.href, { signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer' })
       if (!res.ok) return { versions: [], failed: true }
 
       const commits = await res.json()
@@ -924,6 +926,13 @@ const getSafeExternalUrl = (value) => {
   } catch (_) {
     return ''
   }
+}
+
+const getSafeImageUrl = (value) => {
+  if (typeof value !== 'string' || !value.trim()) return ''
+  const trimmed = value.trim()
+  if (/^data:image\/(png|jpe?g|gif|webp|svg\+xml);/i.test(trimmed)) return trimmed
+  return getSafeExternalUrl(trimmed)
 }
 
 const handleCoverError = (e) => {
@@ -1339,6 +1348,11 @@ watch(
 
 .theme-cover-wrap-mikus {
   background: linear-gradient(135deg, rgba(255, 183, 197, 0.18), rgba(77, 166, 255, 0.12));
+}
+
+.theme-cover-wrap-mikus .theme-cover {
+  object-fit: contain;
+  padding: 14px;
 }
 
 .theme-info {

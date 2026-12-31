@@ -1,4 +1,4 @@
-/* Koala native beautification v39 (extracted from appearance injection) */
+/* Koala beautification v81 */
 
 html{background:#17121f!important;color-scheme:dark}
 body{background:#17121f!important}
@@ -253,7 +253,7 @@ transition:width .8s ease}
 #koala-overview .ko-fill{transition:none}}
 
 
-@import url("https://font.emtech.cc/css/jfOpenHuninn");
+/* jfOpenHuninn loads via index.html preload; a mid-file @import is invalid and was ignored */
 @font-face{font-family:"FakePearl";font-weight:400;font-display:swap;
 src:url("https://cdn.jsdelivr.net/gh/max32002/FakePearl@master/webfont/FakePearl-Regular.woff2") format("woff2")}
 @font-face{font-family:"FakePearl";font-weight:700;font-display:swap;
@@ -1009,3 +1009,50 @@ border-radius:16px 16px 16px 4px!important}
 bottom:calc(12px + env(safe-area-inset-bottom,0px))!important}
 #koala-bubble{left:calc(68px + env(safe-area-inset-left,0px))!important;
 bottom:calc(38px + env(safe-area-inset-bottom,0px))!important}}
+
+/* v81 audit: admin route guard. koala.css is loaded on /admin too, so
+   undo the public-page forcing there: loading/Turnstile stays visible,
+   no splash/mascot/panels, and the admin light theme is restored. */
+html.koala-admin #koala-prepaint,html.koala-admin #koala-intro-v37,
+html.koala-admin #koala-mascot,html.koala-admin #koala-bubble,
+html.koala-admin #koala-visitor,html.koala-admin #koala-globe,
+html.koala-admin #koala-overview,html.koala-admin #koala-arena,
+html.koala-admin #koala-funbar,html.koala-admin #koala-story,
+html.koala-admin #koala-sky,html.koala-admin #koala-lang-toggle,
+html.koala-admin #koala-top,html.koala-admin #koala-splash{display:none!important}
+html.koala-admin #loading,html.koala-admin body>#loading{
+display:flex!important;visibility:visible!important;opacity:1!important;
+pointer-events:auto!important;position:fixed!important;width:auto!important;
+height:auto!important;overflow:visible!important}
+html.koala-admin .loading-content{display:block!important;visibility:visible!important;
+opacity:1!important;pointer-events:auto!important;position:static!important;
+width:auto!important;height:auto!important;overflow:visible!important}
+html.koala-admin body.light{
+--bg-primary:#f5f5f0!important;--bg-secondary:rgba(232,232,224,.6)!important;
+--bg-card:rgba(250,250,245,.6)!important;--bg-hover:rgba(240,240,232,.6)!important;
+--bg-card-solid:#fafaf5!important;--bg-hover-solid:#f0f0e8!important;
+--text-primary:#2c2c2c!important;--text-secondary:#5c5c5c!important;
+--text-muted:rgba(10,14,20,.8)!important;--border-color:#d4d4c8!important;
+--border-active:#b8b8a8!important;--input-bg:#ffffff!important;
+--color-inherit:#fff!important;--color-active:#000!important;
+background:#f5f5f0!important;color:#2c2c2c!important;color-scheme:light}
+html.koala-admin body.light .main-panel,html.koala-admin body.light .terminal-header,
+html.koala-admin body.light .nav-area{background:var(--bg-card-solid)!important;color:var(--text-primary)!important}
+/* v81: arena caption for screen readers, keyboard focus rings */
+#koala-arena .ka-caption{position:absolute;width:1px;height:1px;overflow:hidden;
+clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
+#koala-mascot:focus-visible,#koala-intro-v37:focus-visible,
+#koala-lang-pill:focus-visible,#koala-top:focus-visible{
+outline:3px solid rgba(249,168,212,.95)!important;outline-offset:3px}
+/* v81: honour reduced motion globally in koala layer */
+@media (prefers-reduced-motion:reduce){
+html{scroll-behavior:auto!important}
+#koala-sky,#koala-sparkles{display:none!important}
+#koala-visitor::before,#koala-overview::before,#koala-globe::before,
+#koala-arena::before,#koala-mascot,#koala-intro-v37 .kiv-title,
+#koala-intro-v37 .kiv-rule,#koala-intro-v37 .kiv-sub,#koala-intro-v37 .kiv-tag,
+#koala-intro-v37 .kiv-tap,#koala-intro-v37 .kiv-petal,.kstar,.kfx-petal,
+.kmeteor,.ksnow{animation:none!important}
+.server-card,.ko-card,#koala-top{transition:none!important}
+.server-card:hover,.ko-card:hover{transform:none!important}
+}

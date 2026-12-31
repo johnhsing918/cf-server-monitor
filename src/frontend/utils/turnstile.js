@@ -78,8 +78,10 @@ export const loadTurnstileScript = () => {
 
   turnstileScriptPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script')
+    // SRI-exempt: Cloudflare rotates/versions this external script; CSP pins the origin.
     script.src = TURNSTILE_SCRIPT_SRC
     script.async = true
+    script.referrerPolicy = 'strict-origin-when-cross-origin'
     script.onload = resolve
     script.onerror = (error) => {
       turnstileScriptPromise = null

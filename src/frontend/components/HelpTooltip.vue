@@ -51,7 +51,7 @@
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, ref } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps({
   text: { type: String, default: '' },
@@ -163,14 +163,27 @@ const handleDocumentPointerDown = event => {
   closeTooltip()
 }
 
-window.addEventListener('resize', updatePosition)
-window.addEventListener('scroll', updatePosition, true)
-document.addEventListener('pointerdown', handleDocumentPointerDown)
-
-onBeforeUnmount(() => {
-  clearCloseTimer()
+// Global listeners only while open: a dashboard full of tooltips must
+// not register three window/document listeners per instance.
+let listenersBound = false
+const bindListeners = () => {
+  if (listenersBound) return
+  listenersBound = true
+  window.addEventListener('resize', updatePosition)
+  window.addEventListener('scroll', updatePosition, true)
+  document.addEventListener('pointerdown', handleDocumentPointerDown)
+}
+const unbindListeners = () => {
+  if (!listenersBound) return
+  listenersBound = false
   window.removeEventListener('resize', updatePosition)
   window.removeEventListener('scroll', updatePosition, true)
   document.removeEventListener('pointerdown', handleDocumentPointerDown)
+}
+watch(open, (isOpen) => { if (isOpen) bindListeners(); else unbindListeners() })
+
+onBeforeUnmount(() => {
+  clearCloseTimer()
+  unbindListeners()
 })
 </script>

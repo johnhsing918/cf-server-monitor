@@ -510,7 +510,7 @@ export default {
   exportServers: 'Ekspor',
   importServers: 'Impor',
   settingsImported: 'Pengaturan situs dan tampilan diimpor (situs/tampilan)',
-  importSettingsNote: 'Kredensial, JWT, Turnstile, UA kustom, aturan alert, CSP, dan penanda indeks tidak diekspor/diimpor. Impor menimpa pengaturan situs saat ini.',
+  importSettingsNote: 'Kredensial (akun, JWT, Turnstile, Telegram/SMTP, webhook, Cloudflare, kata sandi app), UA/kode kustom, aturan alert, CSP, dan penanda indeks tidak diekspor/diimpor; masukkan ulang setelah migrasi. Impor menimpa pengaturan situs saat ini.',
   serversExported: 'Server berhasil diekspor',
   serversExportFailed: 'Gagal mengekspor server',
   serversImported: 'Server berhasil diimpor',
@@ -593,4 +593,6 @@ export default {
   colorPresetSakura: 'Pink Sakura',
   colorPresetForest: 'Hijau Hutan',
   colorPresetGraphite: 'Grafit',
+  themeConfig: 'Konfigurasi tema',
+  home: 'Beranda'
 }

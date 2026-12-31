@@ -31,6 +31,7 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
   let connectionLifetimeTimer = null
   const MAX_REPLAY_DELAY = 120000
   let isConnected = false
+  let connectionGeneration = 0
   const replayTimers = new Set()
 
   const getWsBaseByIndex = (index) => {
@@ -91,8 +92,11 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
         data: {
           ...data,
           sample_timestamp: sampleTs,
-          last_updated: receiveTs,
-          timestamp: receiveTs
+          // Honest timestamps: a replayed old sample must not make a
+          // server look freshly updated/online at receive time.
+          last_updated: sampleTs,
+          timestamp: sampleTs,
+          received_timestamp: receiveTs
         }
       })
     }
@@ -213,7 +217,8 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
 
     socket.addEventListener('error', () => {
       if (socket !== ws) return
-      setStatus(false, 'error')
+      // 'close' always follows 'error'; let it set status + reconnect
+      // exactly once instead of double-reporting here.
       try { socket.close() } catch (_) {}
     })
   }
@@ -222,17 +227,21 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
     if (manualClose) return
     if (reconnectTimer) return
     if (reconnectAttempts >= TIME.MAX_RECONNECT_ATTEMPTS) {
+      // Callers watch this reason to start HTTP polling fallback.
       setStatus(false, 'max reconnect attempts reached')
       return
     }
-
+    const generation = connectionGeneration
+    const delay = reconnectDelay
+    reconnectDelay = Math.min(reconnectDelay * 2, TIME.RECONNECT_MAX_DELAY_MS)
+    // Single tracked timer: close()/reconnect() during the backoff
+    // must not leave an untracked connect() behind (leaked socket).
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
+      if (manualClose || generation !== connectionGeneration) return
       reconnectAttempts++
-      const delay = reconnectDelay
-      reconnectDelay = Math.min(reconnectDelay * 2, TIME.RECONNECT_MAX_DELAY_MS)
-      setTimeout(connect, delay)
-    }, 50)
+      connect()
+    }, delay)
   }
 
   connect()
@@ -240,6 +249,7 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
   return {
     close() {
       manualClose = true
+      connectionGeneration++
       reconnectAttempts = TIME.MAX_RECONNECT_ATTEMPTS
       clearReplayTimers()
       clearConnectionLifetimeTimer()
@@ -249,6 +259,7 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
     },
     reconnect() {
       manualClose = false
+      connectionGeneration++
       reconnectAttempts = 0
       clearReplayTimers()
       clearConnectionLifetimeTimer()
@@ -264,14 +275,16 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
 }
 
 export const getFlagRegionCode = (region) => {
-  const code = (region || '').toUpperCase()
-  if (code === 'TW') return 'tw'
+  const code = String(region || '').trim().toUpperCase()
+  // Only real flag asset names may reach the URL path; anything else
+  // (path traversal, markup, unknown codes) falls back to 'xx'.
+  if (!/^[A-Z]{2}(?:-[A-Z]+)?$/.test(code)) return 'xx'
   return code.toLowerCase()
 }
 
 export const formatBytes = (bytes) => {
   bytes = parseFloat(bytes) || 0
-  if (bytes === 0) return '0 B'
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const k = 1024
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
   const i = Math.floor(Math.log(bytes) / Math.log(k))
@@ -281,7 +294,10 @@ export const formatBytes = (bytes) => {
 
 export const isServerOnline = (server, now = Date.now()) => {
   const lastUpdated = normalizeTimestamp(server?.report_timestamp ?? server?.last_updated)
-  return lastUpdated && (now - lastUpdated) < TIME.ONLINE_THRESHOLD_MS
+  if (!lastUpdated) return false
+  const age = now - lastUpdated
+  // Future timestamps (clock skew/replay) must not pin a server online.
+  return age >= -60000 && age < TIME.ONLINE_THRESHOLD_MS
 }
 
 export const fetchServersAll = async () => {
@@ -383,13 +399,13 @@ export const fetchServersAllWithProgress = async (onResult) => {
 }
 
 export const fetchServerDetail = async (id, apiIndex = 0) => {
-  const result = await http.getByIndex(`/api/server?id=${id}`, apiIndex)
+  const result = await http.getByIndex(`/api/server?id=${encodeURIComponent(id)}`, apiIndex)
   if (result.error) return null
   return result.data
 }
 
 export const fetchAllHistory = async (id, hours, apiIndex = 0) => {
-  const result = await http.getByIndex(`/api/history/all?id=${id}&hours=${hours}`, apiIndex, { autoRedirect: false })
+  const result = await http.getByIndex(`/api/history/all?id=${encodeURIComponent(id)}&hours=${encodeURIComponent(hours)}`, apiIndex, { autoRedirect: false })
   if (result.error) {
     const error = new Error(result.error)
     error.code = result.code
