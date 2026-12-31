@@ -2087,7 +2087,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         var lossEl=el('span','ka-loss '+((cell.on&&cell.loss!=null&&cell.loss>0)?'bad':'ok'),
           '丟包 '+((cell.on&&cell.loss!=null)?cell.loss+'%':'—'));
         td.appendChild(lossEl);
-        td.appendChild(el('span','ka-n',!cell.on?'離線':(cell.n?('中位 n='+cell.n):'單點')));
+        if(!cell.on)td.appendChild(el('span','ka-n','離線')); // median-of-8 kept in calc/subtitle; per-cell n hidden per user
         var bar=el('div','ka-bar');var fill=document.createElement('i');
         fill.style.width=(v!=null?Math.max(4,Math.min(100,v/2.6)):0)+'%';
         bar.appendChild(fill);td.appendChild(bar);
