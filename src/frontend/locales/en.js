@@ -50,6 +50,8 @@ export default {
   continueConnection: 'Continue',
   online: 'Online',
   offline: 'Offline',
+  staleData: 'Data is stale; showing the last successful update',
+  staleAgeSuffix: 's ago',
   noServer: 'No servers available, please add in',
   noServerSuffix: '',
   backToAdmin: 'Admin Panel',

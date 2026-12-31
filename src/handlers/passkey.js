@@ -10,11 +10,11 @@ import {
   generateToken,
   getAuthenticatedToken,
   validateCredentials,
-  hasAppPasswordAccess
+  verifyAppPasswordAccess
 } from '../middleware/auth.js';
 import { verifyTurnstileToken } from '../utils/common.js';
 import { createSuccessResponse, createBadRequestResponse, createErrorResponse, AppError } from '../utils/errors.js';
-import { authRateScope, checkAuthRateLimit, recordAuthFailure, clearAuthFailures, tooManyRequestsResponse, deriveSecret } from '../utils/security.js';
+import { authRateScope, clearAuthFailures, reserveAuthAttempts, tooManyRequestsResponse, deriveSecret } from '../utils/security.js';
 
 export const MAX_PASSKEY_CREDENTIALS = 10;
 const ALLOWED_TRANSPORTS = new Set(['usb', 'nfc', 'ble', 'internal', 'hybrid', 'smart-card']);
@@ -169,15 +169,13 @@ async function verifyCurrentPassword(data, env, sys, request) {
   if (typeof data.password !== 'string' || !data.password || data.password.length > 256) return false;
   const scope = request ? authRateScope(env, 'passkey-password', request, adminUsername(env, sys)) : null;
   if (scope) {
-    const rate = await checkAuthRateLimit(env.DB, scope, 10, 15 * 60 * 1000);
+    // Reserve before PBKDF2 so parallel guesses cannot race the limiter.
+    const rate = await reserveAuthAttempts(env.DB, [{ scope, limit: 10 }], 15 * 60 * 1000);
     if (!rate.allowed) return false;
   }
   const username = adminUsername(env, sys);
   const valid = (await validateCredentials(username, data.password, env, sys)).valid;
-  if (scope) {
-    if (valid) await clearAuthFailures(env.DB, scope);
-    else await recordAuthFailure(env.DB, scope, 10, 15 * 60 * 1000);
-  }
+  if (scope && valid) await clearAuthFailures(env.DB, scope);
   return valid;
 }
 
@@ -219,7 +217,7 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
   if (data.action === 'passkey_login_options') {
     const turnstileEnabled = [sys?.turnstile_enabled, sys?.turnstile_login_enabled]
       .some(value => value === 'true' || value === true);
-    if (turnstileEnabled && !hasAppPasswordAccess(request, sys) && !await verifyTurnstileToken(request.headers.get('X-Turnstile-Token'), sys?.turnstile_secret_key || '')) {
+    if (turnstileEnabled && !await verifyAppPasswordAccess(request, sys) && !await verifyTurnstileToken(request.headers.get('X-Turnstile-Token'), sys?.turnstile_secret_key || '')) {
       return createErrorResponse(new AppError('verificationFailed', 403));
     }
     // Prepare a fresh challenge locally, then persist it in one D1 round trip
@@ -267,11 +265,18 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
   }
 
   if (data.action === 'passkey_login_verify') {
+    if (!sys?.password) return createBadRequestResponse('setupRequired');
     const rateScope = authRateScope(env, 'passkey-verify', request);
-    const rate = await checkAuthRateLimit(db, rateScope, 20, 15 * 60 * 1000);
+    const globalScope = 'passkey-verify-global:all';
+    // Reserve first: every failure path below (bad challenge, unknown
+    // credential, bad signature, counter replay) keeps the reservation,
+    // so all of them count against the limit (#25).
+    const rate = await reserveAuthAttempts(db, [
+      { scope: rateScope, limit: 20 },
+      { scope: globalScope, limit: 200 }
+    ], 15 * 60 * 1000);
     if (!rate.allowed) return tooManyRequestsResponse(rate.retryAfterSeconds);
     if (typeof data.credential?.id !== 'string' || data.credential.id.length > 512) {
-      await recordAuthFailure(db, rateScope, 20, 15 * 60 * 1000);
       return createBadRequestResponse('passkeyVerificationFailed');
     }
     const challenge = await consumeChallenge(db, data.challengeId, 'login', origin);
@@ -303,6 +308,7 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
     `).bind(counter, Date.now(), row.id, rpID, row.counter).run();
     if (!updated.meta?.changes) return createBadRequestResponse('passkeyVerificationFailed');
     await clearAuthFailures(db, rateScope);
+    await clearAuthFailures(db, globalScope);
     return loginResponse(request, sys, await generateToken(env, sys));
   }
 
@@ -330,6 +336,9 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
   }
 
   if (data.action === 'passkey_register_verify') {
+    const regScope = authRateScope(env, 'passkey-register-verify', request);
+    const regRate = await reserveAuthAttempts(db, [{ scope: regScope, limit: 20 }], 15 * 60 * 1000);
+    if (!regRate.allowed) return tooManyRequestsResponse(regRate.retryAfterSeconds);
     const session = await registrationSessionHash(request, env, sys);
     const challenge = await consumeChallenge(db, data.challengeId, 'register', origin, session);
     if (!challenge) return createBadRequestResponse('passkeyChallengeInvalid');
@@ -356,6 +365,7 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
       JSON.stringify(parseTransports(cred.transports || [])), name, Date.now(),
       rpID, MAX_PASSKEY_CREDENTIALS).run();
     if (!inserted.meta?.changes) return createBadRequestResponse('passkeyVerificationFailed');
+    await clearAuthFailures(db, regScope);
     return createSuccessResponse({ success: true });
   }
 

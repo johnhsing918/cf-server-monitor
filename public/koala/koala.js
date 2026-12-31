@@ -1,4 +1,4 @@
-// Koala v81 frontend audit fixes (items 3,9-14,30,33-35,40).
+// Koala v82 frontend audit fixes (items 6-10,23-25; v81 items kept).
 // Shared hub: one MutationObserver, one 1s ticker, deduped/cached JSON
 // fetches, admin-route guard, escaping + honest-number helpers. Every
 // koala module below goes through here instead of owning its own
@@ -11,6 +11,20 @@
       if(/^\/admin(?:\/|$)/.test(location.pathname))return true;
       return /^#\/?admin(?:[/?]|$)/.test(location.hash||'');
     }catch(e){return false;}
+  }
+  // v82 item 7: koala sections belong to the dashboard/home route
+  // only. Detail (#/server/:id) and admin get none of them, and SPA
+  // navigation between routes tears them down / rebuilds them.
+  function isDashboard(){
+    try{
+      if(isAdmin())return false;
+      var h=location.hash||'';
+      return h===''||h==='#'||/^#\/(\?.*)?$/.test(h);
+    }catch(e){return false;}
+  }
+  function isDetail(){
+    try{return !isAdmin()&&/^#\/server\//.test(location.hash||'');}
+    catch(e){return false;}
   }
   function esc(v){
     return String(v==null?'':v).replace(/[&<>"']/g,function(c){
@@ -34,7 +48,7 @@
   // Online = reported within 3 min and not implausibly from the future
   // (clock skew / replayed samples must not pin a server "online").
   function online(s,now){
-    var t=s&&(s.last_updated!=null?s.last_updated:s.report_timestamp);
+    var t=s&&(s.report_timestamp!=null?s.report_timestamp:s.last_updated);
     t=Number(t); if(!isFinite(t)||t<=0)return false;
     if(t<1e10)t*=1000;
     var age=(now||Date.now())-t;
@@ -45,12 +59,19 @@
   // --- deduped, TTL-cached JSON fetch with timeout/abort ---
   var cache=new Map();
   function clone(j){try{return JSON.parse(JSON.stringify(j));}catch(e){return j;}}
-  function fetchJson(url,ttl){
+  // Stale-on-error honesty (v82 item 8): callers get {data,at,stale}
+  // so a failed refresh can label the age instead of refreshing the
+  // "更新於" clock with old data. `at` is when the data was actually
+  // fetched successfully, never the failed attempt time.
+  function fetchJsonMeta(url,ttl){
     ttl=ttl==null?10000:ttl;
     var hit=cache.get(url),now=Date.now();
-    if(hit&&hit.data!==undefined&&now-hit.at<ttl)return Promise.resolve(clone(hit.data));
-    if(hit&&hit.promise)return hit.promise.then(clone);
-    var entry={at:now,data:hit?hit.data:undefined,promise:null};
+    if(hit&&hit.data!==undefined&&now-hit.at<ttl)
+      return Promise.resolve({data:clone(hit.data),at:hit.at,stale:!!hit.stale});
+    if(hit&&hit.promise)return hit.promise.then(function(m){
+      return {data:clone(m.data),at:m.at,stale:m.stale};});
+    var entry={at:hit?hit.at:0,data:hit?hit.data:undefined,
+      stale:hit?!!hit.stale:false,promise:null};
     var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
     var timer=ctrl?setTimeout(function(){ctrl.abort();},8000):null;
     var external=/^https?:\/\//.test(url)&&url.indexOf(location.origin)!==0;
@@ -59,53 +80,142 @@
       referrerPolicy:external?'no-referrer':'same-origin',
       signal:ctrl?ctrl.signal:undefined})
       .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
-      .then(function(j){entry.data=j;entry.at=Date.now();entry.promise=null;return j;})
+      .then(function(j){entry.data=j;entry.at=Date.now();entry.stale=false;
+        entry.promise=null;return {data:j,at:entry.at,stale:false};})
       .catch(function(e){entry.promise=null;
-        if(entry.data!==undefined)return entry.data; // stale-on-error, callers label age
+        if(entry.data!==undefined){entry.stale=true;
+          return {data:entry.data,at:entry.at,stale:true};}
         throw e;})
-      .then(function(j){if(timer)clearTimeout(timer);return j;},
+      .then(function(m){if(timer)clearTimeout(timer);return m;},
             function(e){if(timer)clearTimeout(timer);throw e;});
     cache.set(url,entry);
-    return entry.promise.then(clone);
+    return entry.promise.then(function(m){
+      return {data:clone(m.data),at:m.at,stale:m.stale};});
   }
-  // The fetch wrapper below publishes corrected /api/servers payloads
-  // here so koala polls and the Vue app share one response.
-  function publishServers(data){
-    cache.set('/api/servers',{at:Date.now(),data:clone(data),promise:null});
+  function fetchJson(url,ttl){
+    return fetchJsonMeta(url,ttl).then(function(m){return m.data;});
+  }
+  function ageText(at){
+    if(!at)return '時間未知';
+    var sec=Math.max(0,Math.round((Date.now()-at)/1000));
+    if(sec<60)return sec+'秒前';
+    var min=Math.round(sec/60);
+    if(min<60)return min+'分鐘前';
+    return Math.round(min/60)+'小時前';
+  }
+  // --- shared /api/servers store: WS primary, HTTP fallback ---
+  // Vue's initial fetch and koala's periodic HTTP refresh publish
+  // here; live WS batchUpdates merge in between, so sections stay
+  // fresh without each polling HTTP every 20s (v82 item 24).
+  var serversData=null,serversAt=0,serversStale=false,serverCbs=[];
+  var notifyTimer=null,lastNotifyAt=0;
+  function notifyServers(){
+    if(notifyTimer)return;
+    // Coalesce WS batches: sections re-render at most every 4s
+    // (first publish immediate), not on every realtime sample.
+    var wait=Math.max(0,4000-(Date.now()-lastNotifyAt));
+    notifyTimer=setTimeout(function(){
+      notifyTimer=null;lastNotifyAt=Date.now();
+      if(!isDashboard()||!serversData)return;
+      var meta={at:serversAt,stale:serversStale};
+      serverCbs.slice().forEach(function(cb){
+        try{cb(clone(serversData.servers||[]),meta);}catch(e){}});
+    },wait);
+  }
+  function publishServers(data,at,stale){
+    if(!data||!Array.isArray(data.servers))return;
+    serversData=clone(data);
+    serversAt=at||Date.now();
+    serversStale=!!stale;
+    cache.set('/api/servers',{at:serversAt,data:clone(data),
+      stale:serversStale,promise:null});
+    notifyServers();
+  }
+  function applyWsUpdates(updates){
+    if(!serversData||!Array.isArray(updates))return;
+    var byId={};
+    (serversData.servers||[]).forEach(function(sv){byId[sv.id]=sv;});
+    var changed=false;
+    updates.forEach(function(u){
+      var sv=u&&byId[u.serverId];
+      if(!sv||!Array.isArray(u.samples)||!u.samples.length)return;
+      var smp=u.samples[u.samples.length-1];
+      var d=smp&&(smp.data||smp.payload||smp.metrics);
+      if(!d)return;
+      Object.keys(d).forEach(function(k){
+        if(k==='id'||k==='name'||k==='region')return;
+        if(k==='ping'&&!Array.isArray(d.ping))return;
+        sv[k]=d[k];
+      });
+      var ts=Number(smp.ts||smp.timestamp||d.sample_timestamp||
+        d.last_updated||d.timestamp||0);
+      if(ts>0){if(ts<1e10)ts*=1000;
+        sv.report_timestamp=ts;sv.last_updated=ts;}
+      changed=true;
+    });
+    if(changed){serversAt=Date.now();serversStale=false;notifyServers();}
+  }
+  function onServers(cb){
+    serverCbs.push(cb);
+    if(serversData&&isDashboard()){
+      try{cb(clone(serversData.servers||[]),
+        {at:serversAt,stale:serversStale});}catch(e){}
+    }
+    return cb;
+  }
+  function fetchServers(force){
+    return fetchJsonMeta('/api/servers',force?0:45000).then(function(m){
+      if(m.data&&Array.isArray(m.data.servers))
+        publishServers(m.data,m.at,m.stale);
+      return m;
+    });
   }
   // --- single MutationObserver, rAF-throttled dispatch ---
-  var domCbs=[],domQueued=false,domObserver=null;
+  // childList only (no characterData): text ticks from Vue/clocks
+  // must not fan out to every koala callback (v82 item 24).
+  // Callbacks run on the dashboard route only unless anyRoute.
+  var domCbs=[],domQueued=false,domObserver=null,lastDomDispatch=0;
+  function runDomCbs(){
+    var dash=isDashboard();
+    domCbs.slice().forEach(function(x){
+      if(!dash&&!x.anyRoute)return;
+      try{x.cb();}catch(e){}
+    });
+  }
   function onDom(cb,opts){
-    domCbs.push({cb:cb,adminOk:!!(opts&&opts.adminOk),
-      characterData:!!(opts&&opts.characterData)});
+    domCbs.push({cb:cb,anyRoute:!!(opts&&(opts.anyRoute||opts.adminOk))});
     if(!domObserver&&typeof MutationObserver!=='undefined'&&document.documentElement){
       domObserver=new MutationObserver(function(){
         if(domQueued)return;domQueued=true;
         requestAnimationFrame(function(){
           domQueued=false;
-          var admin=isAdmin();
-          domCbs.slice().forEach(function(x){
-            if(admin&&!x.adminOk)return;
-            try{x.cb();}catch(e){}
-          });
+          var now=Date.now();
+          if(now-lastDomDispatch<100){
+            setTimeout(runDomCbs,100-(now-lastDomDispatch));
+            lastDomDispatch=now+100;
+            return;
+          }
+          lastDomDispatch=now;
+          runDomCbs();
         });
       });
       domObserver.observe(document.documentElement,
-        {childList:true,subtree:true,characterData:true});
+        {childList:true,subtree:true});
     }
     return cb;
   }
   // --- single 1s ticker; callbacks declare their own period ---
   var tickCbs=[],ticker=null;
   function every(ms,cb,opts){
-    tickCbs.push({ms:ms,cb:cb,last:0,adminOk:!!(opts&&opts.adminOk),
+    tickCbs.push({ms:ms,cb:cb,last:0,
+      anyRoute:!!(opts&&(opts.anyRoute||opts.adminOk)),
       hiddenOk:!!(opts&&opts.hiddenOk)});
     if(!ticker){
       ticker=setInterval(function(){
-        var now=Date.now(),admin=isAdmin();
+        var now=Date.now(),dash=isDashboard();
         tickCbs.slice().forEach(function(x){
           if(now-x.last<x.ms)return;
-          if(admin&&!x.adminOk)return;
+          if(!dash&&!x.anyRoute)return;
           if(document.hidden&&!x.hiddenOk)return;
           x.last=now;
           try{x.cb();}catch(e){}
@@ -114,33 +224,48 @@
     }
     return cb;
   }
-  // Entering admin (SPA hash nav): strip every koala overlay so the
-  // splash/mascot/panels never sit on top of the admin UI, and stop
-  // the body scroll lock. Polling/observers already skip admin.
+  // Leaving the dashboard (detail/admin SPA nav): strip every koala
+  // overlay/section so nothing sits on the detail/admin UI, stop the
+  // body scroll lock, and let modules pause (BGM/globe). Returning
+  // re-runs DOM callbacks so sections rebuild instead of a bare page
+  // (admin->home / detail->home, v82 items 7+24).
   var KOALA_IDS=['koala-visitor','koala-globe','koala-overview','koala-arena',
     'koala-funbar','koala-story','koala-sky','koala-sparkles','koala-top',
     'koala-intro-v37','koala-prepaint','koala-mascot','koala-bubble',
-    'koala-lang-toggle','koala-splash','koala-ct-stale','koala-scroll'];
-  function teardownAdmin(){
+    'koala-lang-toggle','koala-splash','koala-ct-stale','koala-scroll',
+    'koala-stats-anim'];
+  function teardownRoute(){
     document.documentElement.classList.toggle('koala-admin',isAdmin());
-    if(!isAdmin())return;
+    if(isDashboard()){
+      try{document.dispatchEvent(new CustomEvent('koala-route-enter'));}catch(e){}
+      runDomCbs();
+      notifyServers();
+      return;
+    }
     KOALA_IDS.forEach(function(id){
       document.querySelectorAll('#'+id).forEach(function(n){n.remove();});
     });
     document.querySelectorAll('.city-ping-box,.stream-unlock-box,.ko-bw')
       .forEach(function(n){n.remove();});
     if(document.body)document.body.classList.remove('kiv-lock');
-    try{document.dispatchEvent(new CustomEvent('koala-admin'));}catch(e){}
+    try{document.dispatchEvent(new CustomEvent('koala-route-leave'));}catch(e){}
+    if(isAdmin()){
+      try{document.dispatchEvent(new CustomEvent('koala-admin'));}catch(e){}
+    }
   }
-  window.addEventListener('hashchange',teardownAdmin);
-  window.__koala={isAdmin:isAdmin,esc:esc,median:median,validPing:validPing,
+  window.addEventListener('hashchange',teardownRoute);
+  window.__koala={isAdmin:isAdmin,isDashboard:isDashboard,isDetail:isDetail,
+    esc:esc,median:median,validPing:validPing,
     clampLoss:clampLoss,online:online,reduced:reduced,fetchJson:fetchJson,
-    publishServers:publishServers,onDom:onDom,every:every,
-    teardownAdmin:teardownAdmin};
-  if(isAdmin()){
+    fetchJsonMeta:fetchJsonMeta,ageText:ageText,
+    publishServers:publishServers,applyWsUpdates:applyWsUpdates,
+    onServers:onServers,fetchServers:fetchServers,
+    onDom:onDom,every:every,teardownRoute:teardownRoute,
+    teardownAdmin:teardownRoute};
+  if(!isDashboard()){
     if(document.readyState==='loading')
-      document.addEventListener('DOMContentLoaded',teardownAdmin);
-    else teardownAdmin();
+      document.addEventListener('DOMContentLoaded',teardownRoute);
+    else teardownRoute();
   }
 })();
 // Koala v81 (was v71): Hunan Telecom latency source fix (Taiwan only).
@@ -159,8 +284,16 @@
   if(window.__koalaCtFix)return;window.__koalaCtFix=1;
   var CITY='https://cf-route-updater.john-box01.workers.dev/city-ping';
   var cityCache=null,cityAt=0,cityPromise=null,cityFailAt=0,idName={},lastDelta=0,lastDeltaAt=0;
+  // Poisoning guard (v82 item 10): a localStorage id->name map is
+  // attacker/user-editable, so it is only a hint. Correction keyed
+  // by id (WS/history) runs only for ids validated against a server
+  // list fetched this session; learnIds() prunes anything the
+  // server does not confirm.
+  var validatedIds={};
   try{idName=JSON.parse(localStorage.getItem('koala-id-name')||'{}')||{};}catch(e){idName={};}
+  if(!idName||typeof idName!=='object'||Array.isArray(idName))idName={};
   function saveIds(){try{localStorage.setItem('koala-id-name',JSON.stringify(idName));}catch(e){}}
+  function isValidatedTW(id){return !!id&&validatedIds[id]==='台灣';}
   function ctNode(){
     var e=cityCache&&cityCache['台灣'];
     if(!e||!e.nodes)return null;
@@ -185,49 +318,71 @@
     // chart keeps its honest gap instead of a fabricated low value.
     rows.forEach(function(r){if(r&&window.__koala.validPing(r[field])&&r[field]<=700)vals.push(r[field]);});
     var med=median(vals.slice(-20));
-    if(med==null)return;
+    if(med==null)return 0;
     var delta=med-ms;
-    if(delta<=80||delta>400)return;
+    if(delta<=80||delta>400)return 0;
     lastDelta=delta;lastDeltaAt=Date.now();
     rows.forEach(function(r){
-      if(r&&window.__koala.validPing(r[field])&&r[field]>ms+80&&r[field]<=700)
-        r[field]=Math.max(1,Math.round(r[field]-delta));
+      if(r&&window.__koala.validPing(r[field])&&r[field]>ms+80&&r[field]<=700){
+        var v=Math.round(r[field]-delta);
+        // Impossible corrected value (<18ms TW->Changsha floor):
+        // mark unknown instead of fabricating a 1ms latency.
+        r[field]=(v>=18&&v<=700)?v:null;
+      }
     });
+    return delta;
   }
   function correctScalar(d,ms,loss){
     if(!d||typeof d!=='object')return false;
+    // Scalar and series share one delta (v82 item 10): derive it
+    // from the series median when present, else from the scalar's
+    // own delay band; apply that same delta to both, so the big
+    // number and the sparkline cannot disagree by construction.
+    var delta=0;
+    if(Array.isArray(d.ping))delta=correctSeries(d.ping,'ct',ms);
     var corrected=false;
     // Only the known ~250ms CT delay band is corrected. A value far
     // above it is a timeout/anomaly sentinel: leave it as-is rather
     // than rewriting it to the city-ping value (fabricated latency).
     if(window.__koala.validPing(d.ping_ct)&&d.ping_ct>ms+80&&d.ping_ct<=700){
-      var delta=d.ping_ct-ms;
+      if(!delta){
+        var own=d.ping_ct-ms;
+        if(own>80&&own<=400){delta=own;lastDelta=delta;lastDeltaAt=Date.now();}
+      }
       if(delta>80&&delta<=400){
-        lastDelta=delta;lastDeltaAt=Date.now();
-        d.ping_ct=ms;corrected=true;
+        var v=Math.round(d.ping_ct-delta);
+        if(v>=18&&v<=700){d.ping_ct=v;corrected=true;}
+        else{d.ping_ct=null;corrected=true;} // impossible: unknown, not 1ms
       }
     }
     // Loss is only replaced alongside a corrected ping, from the same
     // probe; otherwise the native loss sample stands.
     if(corrected&&typeof loss==='number'&&isFinite(loss)&&typeof d.loss_ct==='number')
       d.loss_ct=window.__koala.clampLoss(loss);
-    if(Array.isArray(d.ping))correctSeries(d.ping,'ct',ms);
     return corrected;
   }
   function correctUpdates(updates){
     var n=ctNode();if(!n||!Array.isArray(updates))return false;
     var changed=false;
     updates.forEach(function(u){
-      if(!u||idName[u.serverId]!=='台灣')return;
+      if(!u||!isValidatedTW(u.serverId))return;
       (u.samples||[]).forEach(function(smp){
         var d=smp&&(smp.data||smp.payload||smp.metrics);
         if(d&&window.__koala.validPing(d.ping_ct)&&d.ping_ct>n.ms+80&&d.ping_ct<=700){
           var raw=d.ping_ct;
-          var freshDelta=(lastDelta>80&&lastDelta<=400&&Date.now()-lastDeltaAt<600000)?lastDelta:0;
-          d.ping_ct=freshDelta?Math.max(1,Math.round(raw-freshDelta)):n.ms;
+          var seriesDelta=Array.isArray(d.ping)?correctSeries(d.ping,'ct',n.ms):0;
+          var freshDelta=seriesDelta||
+            ((lastDelta>80&&lastDelta<=400&&Date.now()-lastDeltaAt<600000)?lastDelta:0);
+          if(freshDelta){
+            var v=Math.round(raw-freshDelta);
+            d.ping_ct=(v>=18&&v<=700)?v:null; // unknown, never 1ms
+          }else{
+            // No trustworthy delta yet: the probe value itself is
+            // the measured TW->Changsha latency (18-60ms guarded).
+            d.ping_ct=n.ms;
+          }
           if(typeof n.loss==='number'&&isFinite(n.loss)&&typeof d.loss_ct==='number')
             d.loss_ct=window.__koala.clampLoss(n.loss);
-          if(Array.isArray(d.ping))correctSeries(d.ping,'ct',n.ms);
           changed=true;
         }
       });
@@ -248,9 +403,14 @@
         var w=function(ev){
           if(!window.__koala.isAdmin()&&typeof ev.data==='string'&&ev.data.length<1048576){
             try{var msg=JSON.parse(ev.data);
-              if(msg&&msg.type==='batchUpdate'&&correctUpdates(msg.updates)){
-                ev=new MessageEvent('message',{data:JSON.stringify(msg),
-                  origin:ev.origin,lastEventId:ev.lastEventId,source:ev.source,ports:ev.ports});
+              if(msg&&msg.type==='batchUpdate'){
+                if(correctUpdates(msg.updates)){
+                  ev=new MessageEvent('message',{data:JSON.stringify(msg),
+                    origin:ev.origin,lastEventId:ev.lastEventId,source:ev.source,ports:ev.ports});
+                }
+                // WS is the primary feed for koala sections too.
+                if(window.__koala.isDashboard())
+                  window.__koala.applyWsUpdates(msg.updates);
               }}catch(e){}
           }
           fn.call(ws,ev);
@@ -294,16 +454,40 @@
       .then(function(j){
         if(j&&j.ok&&j.servers&&typeof j.servers==='object'){cityCache=j.servers;cityAt=Date.now();}
         else cityFailAt=Date.now();
+        checkCtStale();
         return cityCache;
-      }).catch(function(){cityFailAt=Date.now();return cityCache;})
+      }).catch(function(){cityFailAt=Date.now();checkCtStale();return cityCache;})
       .then(function(v){if(timer)clearTimeout(timer);cityPromise=null;return v;});
     return cityPromise;
   }
-  function learnIds(servers){
+  function learnIds(servers,fullList){
     if(!Array.isArray(servers))return;
-    var changed=false;
-    servers.forEach(function(s){if(s&&s.id&&s.name&&idName[s.id]!==s.name){idName[s.id]=s.name;changed=true;}});
+    var changed=false,seen={};
+    servers.forEach(function(s){
+      if(s&&s.id&&s.name){
+        seen[s.id]=s.name;
+        validatedIds[s.id]=s.name;
+        if(idName[s.id]!==s.name){idName[s.id]=s.name;changed=true;}
+      }
+    });
+    if(fullList){
+      // Prune poisoned/stale entries the server list does not confirm.
+      Object.keys(idName).forEach(function(id){
+        if(!(id in seen)){delete idName[id];changed=true;}
+      });
+    }
     if(changed)saveIds();
+  }
+  var validatingIds=null;
+  function validateIds(){
+    if(validatingIds)return validatingIds;
+    validatingIds=origFetch('/api/servers',{credentials:'same-origin',
+        headers:{'Accept':'application/json'}})
+      .then(function(r){return r.ok?r.json():null;})
+      .then(function(d){if(d)learnIds(d.servers,true);})
+      .catch(function(){})
+      .then(function(){validatingIds=null;});
+    return validatingIds;
   }
   function jsonResponse(resp,data){
     var headers=new Headers(resp.headers);
@@ -338,7 +522,11 @@
     var cityWait=new Promise(function(resolve){
       var done=false;
       var finish=function(){if(!done){done=true;resolve();}};
-      loadCity().then(finish,finish);
+      var waits=[loadCity()];
+      // History correction is keyed by id: validate the id->name
+      // map against the server list before trusting it.
+      if(isHistory&&!Object.keys(validatedIds).length)waits.push(validateIds());
+      Promise.all(waits).then(finish,finish);
       setTimeout(finish,1500);
       if(signal){
         if(signal.aborted)finish();
@@ -354,7 +542,7 @@
         var n=ctNode();
         if(isServers){
           if(!data||!Array.isArray(data.servers))return resp;
-          learnIds(data.servers);
+          learnIds(data.servers,true);
           if(n){
             data.servers.forEach(function(sv){
               if(sv&&sv.name==='台灣')correctScalar(sv,n.ms,n.loss);
@@ -377,67 +565,79 @@
         var rows=Array.isArray(data)?data:(data&&Array.isArray(data.data)?data.data:null);
         if(!rows||!rows.length||!n)return resp;
         var id=u.searchParams.get('id');
-        var known=id?idName[id]:null;
-        var isTW=known==='台灣'||(!known&&rows[0]&&rows[0].region==='TW');
-        if(!isTW)return resp;
-        if(id&&!known){idName[id]='台灣';saveIds();}
+        // Only a server-validated id may trigger correction; a
+        // poisoned localStorage entry or a bare region guess may not.
+        if(!isValidatedTW(id))return resp;
         correctSeries(rows,'ping_ct',n.ms);
         return jsonResponse(resp,data);
       }).catch(function(){return resp;});
     });
   };
   if(!window.__koala.isAdmin())loadCity();
-  window.__koala.every(120000,function(){loadCity(true);});
-  // v79 audit#9: visible notice when correction data stale, instead of silent 276ms jump
-  window.__koala.every(30000,function(){try{
+  // City-ping is a single channel: the city chips module reads this
+  // same cache instead of fetching the endpoint a second time.
+  window.__koala.cityPing=function(force){
+    return loadCity(force).then(function(servers){
+      return {servers:servers,at:cityAt,
+        stale:!cityCache||Date.now()-cityAt>1800000};
+    });
+  };
+  window.__koala.every(120000,function(){loadCity(true);},{anyRoute:true});
+  // Visible notice when correction data is stale, instead of a
+  // silent jump to the delayed ~276ms reading. Checked on every
+  // loadCity settle (no banner race) plus a 30s age refresh.
+  function checkCtStale(){try{
+    if(!window.__koala.isDashboard())return;
     var e=cityCache&&cityCache['台灣'];
     var at=e&&e.updated_at?Date.parse(e.updated_at):cityAt;
     var stale=!at||Date.now()-at>1800000;
     var b=document.getElementById('koala-ct-stale');
     if(stale&&cityFailAt&&Date.now()-cityFailAt<60000&&!cityCache)return; // still trying
-    if(stale&&!b){
-      b=document.createElement('div');b.id='koala-ct-stale';
-      b.setAttribute('role','status');
+    if(stale){
       var lang='zh';try{lang=localStorage.getItem('koala-lang')||'zh';}catch(err){}
-      b.textContent=!cityCache
+      var txt=!cityCache
         ?({zh:'⚠ 台灣電信延遲校正數據尚未取得，顯示值可能偏高',
            en:'⚠ Taiwan Telecom latency correction unavailable; values may read high',
            ja:'⚠ 台湾電信の遅延補正データ未取得。表示値が高めの可能性があります'}[lang]||'⚠ 台灣電信延遲校正數據尚未取得，顯示值可能偏高')
-        :({zh:'⚠ 台灣電信延遲校正數據已過期（>30分鐘），顯示值可能偏高',
-           en:'⚠ Taiwan Telecom latency correction is stale (>30 min); values may read high',
-           ja:'⚠ 台湾電信の遅延補正データが古いです（30分超）。表示値が高めの可能性があります'}[lang]||'⚠ 台灣電信延遲校正數據已過期（>30分鐘），顯示值可能偏高');
-      b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:99999;background:rgba(60,20,20,.92);color:#fecaca;padding:8px 14px;border-radius:999px;font-size:12px;border:1px solid rgba(248,113,113,.5)';
-      document.body.appendChild(b);
-    }else if(!stale&&b)b.remove();
-  }catch(e){}});
+        :({zh:'⚠ 台灣電信延遲校正數據已過期（'+window.__koala.ageText(at)+'），顯示值可能偏高',
+           en:'⚠ Taiwan Telecom latency correction is stale ('+window.__koala.ageText(at)+'); values may read high',
+           ja:'⚠ 台湾電信の遅延補正データが古いです。表示値が高めの可能性があります'}[lang]||'⚠ 台灣電信延遲校正數據已過期，顯示值可能偏高');
+      if(!b){
+        b=document.createElement('div');b.id='koala-ct-stale';
+        b.setAttribute('role','status');
+        b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:99999;background:rgba(60,20,20,.92);color:#fecaca;padding:8px 14px;border-radius:999px;font-size:12px;border:1px solid rgba(248,113,113,.5)';
+        document.body.appendChild(b);
+      }
+      if(b.textContent!==txt)b.textContent=txt;
+    }else if(b)b.remove();
+  }catch(e){}}
+  window.__koala.every(30000,checkCtStale);
   // Detail pages may never fetch /api/servers, leaving WS samples unmapped;
   // learn id->name once if we do not know the Taiwan id yet.
-  var knownTW=Object.keys(idName).some(function(k){return idName[k]==='台灣';});
-  if(!knownTW&&!window.__koala.isAdmin()){
-    window.__koala.fetchJson('/api/servers',15000).then(function(d){
-      if(d)learnIds(d.servers);
-    }).catch(function(){});
-  }
+  // Vue's own /api/servers (or /api/server) fetch normally validates
+  // ids first; only fetch ourselves if that has not happened.
+  if(!window.__koala.isAdmin())setTimeout(function(){
+    if(!Object.keys(validatedIds).length)validateIds();
+  },3000);
 })();
 // Koala v49 premium minimal
-(function(){if(window.__koalaV49||window.__koala.isAdmin())return;window.__koalaV49=1;
+(function(){if(window.__koalaV49)return;window.__koalaV49=1;
 /* v81 audit#13: all koala DOM watching goes through the hub's single rAF-throttled MutationObserver */
 var IDS=['koala-visitor','koala-globe','koala-overview','koala-arena','koala-funbar','koala-story','koala-sky','koala-sparkles','koala-top','koala-intro-v37','koala-prepaint'];
 function dedupe(){IDS.forEach(function(id){var all=document.querySelectorAll('#'+id);for(var i=1;i<all.length;i++)all[i].remove();});}
-function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v.parentNode&&v.parentNode.firstElementChild!==v){var a=document.querySelector('.terminal-header,.main-panel,.nav-area,.global-stats');if(a&&a.parentNode===v.parentNode)v.parentNode.insertBefore(v,a);else v.parentNode.insertBefore(v,v.parentNode.firstChild);}}document.addEventListener('DOMContentLoaded',order);[300,1000,2500,5000].forEach(function(ms){setTimeout(order,ms)});})();
+function order(){if(!window.__koala.isDashboard())return;dedupe();var v=document.getElementById('koala-visitor');if(v&&v.parentNode&&v.parentNode.firstElementChild!==v){var a=document.querySelector('.terminal-header,.main-panel,.nav-area,.global-stats');if(a&&a.parentNode===v.parentNode)v.parentNode.insertBefore(v,a);else v.parentNode.insertBefore(v,v.parentNode.firstChild);}}document.addEventListener('DOMContentLoaded',order);[300,1000,2500,5000].forEach(function(ms){setTimeout(order,ms)});window.__koala.onDom(order);})();
 
 // koala-force-dark: pin dark theme on public pages only; admin keeps its own theme choice
 (function(){
-  if(window.__koala.isAdmin())return;
-  try{localStorage.setItem('theme_preference','dark');}catch(e){}
   function f(){
-    if(!document.body)return;
+    if(window.__koala.isAdmin()||!document.body)return;
+    try{localStorage.setItem('theme_preference','dark');}catch(e){}
     if(document.body.classList.contains('light'))document.body.classList.remove('light');
     document.documentElement.style.colorScheme='dark';
   }
   f();
   document.addEventListener('DOMContentLoaded',f);
-  window.__koala.onDom(f);
+  window.__koala.onDom(f,{anyRoute:true});
 })();
 
 
@@ -446,8 +646,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 // Hunan city-level latency (TCP 443) injected into each server card.
 // Data: cf-route-updater /city-ping, reported by each VPS every 2 min.
 (function () {
-  var API = 'https://cf-route-updater.john-box01.workers.dev/city-ping';
-  if(window.__koala.isAdmin())return;
   var data = null;
   function color(ms) {
     if (ms === null || ms === undefined) return '#f87171';
@@ -466,7 +664,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     return null;
   }
   function render() {
-    if (!data) return;
+    if (!data||!window.__koala.isDashboard()) return;
     document.querySelectorAll('.server-card').forEach(function (card) {
       var name = matchName(card,data);
       if (!name) return;
@@ -494,7 +692,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         var carrier = label.indexOf('電信') !== -1 ? 'ct' : (label.indexOf('聯通') !== -1 ? 'cu' : 'cm');
         var val = anomaly ? '⚠異常' : (ms === null ? 'Timeout' : ms + 'ms');
         var pct = (ms === null||anomaly) ? 100 : Math.max(8, Math.min(100, ms / 2));
-        var loss = (lossVal !== null) ? '<span class="city-loss' + (lossVal > 0 ? ' bad' : '') + '">丟包 ' + lossVal + '%' + (samples?'·'+samples+'樣本':'') + '</span>' : '';
+        var loss = (lossVal !== null) ? '<span class="city-loss' + (lossVal > 0 ? ' bad' : '') + '">丟包 ' + lossVal + '%' + (samples?'·'+samples+'樣本':'') + '</span>' : '<span class="city-loss">丟包未知</span>';
         return '<div class="city-chip ' + carrier + '">' +
           '<span class="city-dot"></span><span class="city-name">' + esc(label) + '</span>' +
           '<span class="city-val"><b>' + esc(val) + '</b>' + loss + '</span>' +
@@ -510,8 +708,10 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     });
   }
   function load() {
-    window.__koala.fetchJson(API,45000).then(function (j) {
-      if (j && j.ok && j.servers && typeof j.servers==='object') { data = j.servers; render(); }
+    if(!window.__koala.isDashboard())return;
+    // Single city-ping channel shared with the latency correction.
+    window.__koala.cityPing().then(function (r) {
+      if (r && r.servers && typeof r.servers==='object') { data = r.servers; render(); }
     }).catch(function () { /* keep last data, stale label shows age */ });
   }
   load();
@@ -525,7 +725,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 // Logic adapted from lmc999/RegionRestrictionCheck.
 (function () {
   var API = 'https://cf-route-updater.john-box01.workers.dev/stream-unlock';
-  if(window.__koala.isAdmin())return;
+  // status honesty (v82 item 25): 'failed'/'error' = probe failed,
+  // shown as Failed/unknown, never as blocked '✗ No'.
   var LABELS = {
     dazn:'Dazn', disney:'Disney+', netflix:'Netflix', youtube:'YouTube Premium',
     primevideo:'Amazon Prime Video', tvbanywhere:'TVBAnywhere+', spotify:'Spotify',
@@ -592,7 +793,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     return null;
   }
   function render() {
-    if (!data) return;
+    if (!data||!window.__koala.isDashboard()) return;
     document.querySelectorAll('.server-card').forEach(function (card) {
       var name = matchName(card,data);
       if (!name) return;
@@ -640,31 +841,38 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     });
   }
   function load() {
-    window.__koala.fetchJson(API,90000).then(function (j) {
+    if(!window.__koala.isDashboard())return;
+    window.__koala.fetchJsonMeta(API,240000).then(function (m) {
+      var j=m.data;
       if (j && j.ok && j.servers && typeof j.servers==='object') { data = j.servers; render(); }
     }).catch(function () { /* keep last data, stale label shows age */ });
   }
   load();
-  window.__koala.every(120000,load);
+  window.__koala.every(300000,load);
   window.__koala.onDom(render);
 })();
 
 // koala-beauty-v2: entrance animation + back-to-top
 (function(){
-  if(window.__koala.isAdmin())return;
   function tag(){document.querySelectorAll('.server-card:not(.koala-in)').forEach(function(c,i){c.style.animationDelay=(i%3)*0.08+'s';c.classList.add('koala-in');});}
-  tag();window.__koala.onDom(tag);
-  var b=document.createElement('button');b.id='koala-top';b.type='button';
-  b.textContent='↑';b.title='回到頂部';b.setAttribute('aria-label','回到頂部');
-  b.onclick=function(){window.scrollTo({top:0,behavior:window.__koala.reduced?'auto':'smooth'});};
-  document.body.appendChild(b);
-  addEventListener('scroll',function(){b.classList.toggle('show',scrollY>500);},{passive:true});
+  function ensureTop(){
+    if(!window.__koala.isDashboard()||document.getElementById('koala-top'))return;
+    var b=document.createElement('button');b.id='koala-top';b.type='button';
+    b.textContent='↑';b.title='回到頂部';b.setAttribute('aria-label','回到頂部');
+    b.onclick=function(){window.scrollTo({top:0,behavior:window.__koala.reduced?'auto':'smooth'});};
+    document.body.appendChild(b);
+  }
+  tag();ensureTop();
+  window.__koala.onDom(function(){tag();ensureTop();});
+  addEventListener('scroll',function(){
+    var b=document.getElementById('koala-top');
+    if(b)b.classList.toggle('show',scrollY>500);
+  },{passive:true});
 })();
 
 // koala-visitor-v1: greeting banner with visitor IP/origin/system
 (function(){
   var API='https://cf-route-updater.john-box01.workers.dev/visitor';
-  if(window.__koala.isAdmin())return;
   var COUNTRY={TW:'台灣',HK:'香港',MO:'澳門',CN:'中國大陸',JP:'日本',KR:'韓國',
     US:'美國',CA:'加拿大',GB:'英國',DE:'德國',FR:'法國',NL:'荷蘭',SG:'新加坡',
     MY:'馬來西亞',TH:'泰國',VN:'越南',PH:'菲律賓',ID:'印尼',AU:'澳洲',NZ:'紐西蘭',
@@ -751,6 +959,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     return el;
   }
   function place(){
+    if(!window.__koala.isDashboard())return;
     var el=build();
     if(el.parentNode)return;
     var anchor=document.querySelector('.main-panel')||
@@ -761,14 +970,18 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var app=document.getElementById('app')||document.body;
     if(app)app.insertBefore(el,app.firstChild);
   }
+  var fetched=false;
   function start(){
     place();
     window.__koala.onDom(function(){if(!document.getElementById('koala-visitor'))place();});
+    if(fetched||!window.__koala.isDashboard())return;
+    fetched=true;
     window.__koala.fetchJson(API,300000).then(function(j){
       if(j&&j.ok){info=j;var old=document.getElementById('koala-visitor');
         if(old)old.remove();place();}
     }).catch(function(){/* greeting still shows without IP info */});
   }
+  document.addEventListener('koala-route-enter',start);
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);
   else start();
 })();
@@ -776,7 +989,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 
 // koala-decor-v6: sparkles, scroll bar, card accents, live clock
 (function(){
-  if(window.__koala.isAdmin())return;
   function sparkles(){return;
     var box=document.createElement('div');box.id='koala-sparkles';box.setAttribute('aria-hidden','true');
     for(var i=0;i<12;i++){
@@ -793,6 +1005,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     document.body.appendChild(box);
   }
   function scrollBar(){
+    if(!window.__koala.isDashboard())return;
     var bar=document.getElementById('koala-scroll');
     if(!bar){bar=document.createElement('div');bar.id='koala-scroll';document.body.appendChild(bar);}
     var h=document.documentElement;
@@ -825,7 +1038,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var span=el.querySelector('.kv-val');
     if(span&&span.textContent!==txt)span.textContent=txt;
   }
-  function run(){if(!document.body)return;sparkles();accents();clock();scrollBar();}
+  function run(){if(!document.body||!window.__koala.isDashboard())return;sparkles();accents();clock();scrollBar();}
   run();
   document.addEventListener('DOMContentLoaded',run);
   var scrollQueued=false;
@@ -833,8 +1046,10 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     if(scrollQueued)return;scrollQueued=true;
     requestAnimationFrame(function(){scrollQueued=false;scrollBar();});
   },{passive:true});
+  // One clock callback on the shared ticker; DOM mutations only
+  // re-tag new cards (no second clock scan per mutation).
   window.__koala.every(1000,clock);
-  window.__koala.onDom(function(){accents();clock();});
+  window.__koala.onDom(accents);
 })();
 // koala-decor-end
 
@@ -842,7 +1057,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 
 // koala-overview-v7: live overview dashboard from /api/servers
 (function(){
-  if(window.__koala.isAdmin())return;
   var ACCENT={'美國':'#f472b6','韓國春川':'#818cf8','台灣':'#34d399'};
   var FLAG={'US':'🇺🇸 ','KR':'🇰🇷 ','TW':'🇹🇼 '};
   var ORDER={'台灣':0,'韓國春川':1,'美國':2};
@@ -907,10 +1121,11 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     box.appendChild(head);
     var grid=el('div','ko-grid');grid.id='ko-grid';
     box.appendChild(grid);
-    box.appendChild(el('div','ko-foot','小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測'));
+    box.appendChild(el('div','ko-foot','小考拉的 VPS 探針 · 湖南三網延遲即時推送更新 · 線路標籤由 VPS 每 6 小時自動實測'));
     return box;
   }
   function place(){
+    if(!window.__koala.isDashboard())return;
     var box=build();
     var globe=document.getElementById('koala-globe');
     if(globe&&globe.parentNode){
@@ -951,7 +1166,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var last=pts[pts.length-1];
     ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(last[0],last[1],3,0,7);ctx.fill();
   }
-  function render(servers){
+  function render(servers,meta){
     var grid=document.getElementById('ko-grid');
     var upd=document.getElementById('ko-updated');
     if(!grid)return;
@@ -972,9 +1187,11 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       var online=window.__koala.online(s);
       var best=online?bestOf(s):null;
       var lossVals=[s.loss_ct,s.loss_cu,s.loss_cm]
-        .map(function(x){return window.__koala.clampLoss(x);})
-        .filter(function(x){return x!==null;});
-      var loss=lossVals.length?Math.max.apply(null,lossVals):null;
+        .map(function(x){return window.__koala.clampLoss(x);});
+      var lossKnown=lossVals.filter(function(x){return x!==null;});
+      // Unknown loss is not 0%: '極佳' needs every carrier measured.
+      var loss=lossKnown.length===3?Math.max.apply(null,lossKnown):null;
+      var lossShown=lossKnown.length?Math.max.apply(null,lossKnown):null;
       var ramPct=s.ram_total?Math.max(0,Math.min(100,Math.round(100*s.ram_used/s.ram_total))):0;
       var state,stateCls='ko-state';
       if(!online){state='離線';stateCls+=' bad';}
@@ -997,7 +1214,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         return routeNames[k]+' '+((online&&window.__koala.validPing(s[k]))?Math.round(s[k])+'ms':'—');
       });
       if(online&&window.__koala.validPing(s.ping_node_1))parts.push('中華 '+Math.round(s.ping_node_1)+'ms');
-      parts.push('丟包 '+((online&&loss!=null)?loss+'%':'—'));
+      parts.push('丟包 '+((online&&lossShown!=null)
+        ?lossShown+'%'+(loss==null?'（部分未知）':''):'未知'));
       card.appendChild(el('div','ko-sub',parts.join(' · ')));
       var cv=document.createElement('canvas');cv.className='ko-spark';
       cv.setAttribute('aria-label',s.name+' 湖南電信延遲走勢');
@@ -1029,24 +1247,34 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       requestAnimationFrame(function(){spark(cv,vals,color);});
     });
     if(upd){
-      var n=new Date(),p=function(x){return String(x).padStart(2,'0');};
-      upd.textContent='更新於 '+p(n.getHours())+':'+p(n.getMinutes())+':'+p(n.getSeconds());
+      var at=(meta&&meta.at)||Date.now();
+      var n=new Date(at),p=function(x){return String(x).padStart(2,'0');};
+      var stale=!!(meta&&meta.stale);
+      upd.classList.toggle('ko-stale',stale);
+      upd.textContent=(stale?'⚠數據已過期 · ':'')+'更新於 '+
+        p(n.getHours())+':'+p(n.getMinutes())+':'+p(n.getSeconds())+
+        (stale?'（'+window.__koala.ageText(at)+'）':'');
     }
   }
   var loading=false;
   function load(manual){
-    if(loading)return;loading=true;
-    window.__koala.fetchJson('/api/servers',15000)
-      .then(function(d){if(d&&d.servers)render(d.servers);})
+    if(loading||!window.__koala.isDashboard())return;loading=true;
+    window.__koala.fetchServers(manual)
       .catch(function(){
         var upd=document.getElementById('ko-updated');
-        if(upd&&manual)upd.textContent='更新失敗，稍後自動重試';
+        if(upd){upd.classList.add('ko-stale');
+          upd.textContent='⚠更新失敗，顯示上次數據';}
       })
       .then(function(){loading=false;});
   }
   function start(){
     place();load(false);
-    window.__koala.every(20000,function(){load(false);});
+    // WS pushes render via onServers; HTTP is a 60s fallback/series
+    // refresh only (was: every section polling every 20s).
+    window.__koala.onServers(function(servers,meta){
+      if(document.getElementById('koala-overview'))render(servers,meta);
+    });
+    window.__koala.every(60000,function(){load(false);});
     window.__koala.onDom(function(){if(!document.getElementById('koala-overview')){place();load(false);}else place();});
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);
@@ -1081,7 +1309,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 (function(){
   var API='https://cf-route-updater.john-box01.workers.dev';
   function el(tag,cls,text){var e=document.createElement(tag);
-  if(window.__koala.isAdmin())return;
     if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
   function store(k,v){try{if(v==null)return localStorage.getItem(k);
     localStorage.setItem(k,v);}catch(e){return null;}}
@@ -1101,6 +1328,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   splash.appendChild(el('div','ksp-koala',''));
   splash.appendChild(el('div',null,'小考拉 VPS 探針載入中…'));
   function showSplash(){
+    if(!window.__koala.isDashboard())return;
     if(document.body&&!document.getElementById('koala-splash'))
       document.body.appendChild(splash);
     setTimeout(function(){splash.classList.add('ksp-hide');
@@ -1120,7 +1348,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   }
   // sky: stars + meteors + snow
   function buildSky(){
-    if(document.getElementById('koala-sky'))return;
+    if(!window.__koala.isDashboard()||document.getElementById('koala-sky'))return;
     var sky=el('div');sky.id='koala-sky';
     for(var i=0;i<24;i++){
       var s=el('span','kstar');var sz=(Math.random()*2+1).toFixed(1);
@@ -1207,13 +1435,13 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     }
     store('koala-bgm','on');tryPlayBgm();bgmLabel();
   }
-  ['pointerdown','touchstart','keydown'].forEach(function(ev){
+    ['pointerdown','touchstart','keydown'].forEach(function(ev){
     document.addEventListener(ev,function(){
-      if(window.__koala.isAdmin())return;
+      if(!window.__koala.isDashboard())return;
       if(!bgm||bgm.paused)tryPlayBgm();
     },{passive:true});
   });
-  document.addEventListener('koala-admin',function(){
+  document.addEventListener('koala-route-leave',function(){
     if(bgm&&!bgm.paused)bgm.pause();
   });
   // weather
@@ -1299,7 +1527,13 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var fest=festival();
     if(fest)bar.appendChild(el('div','kf-fest',fest.t));
     loadWeather(chip);
-    window.__koala.every(600000,function(){loadWeather(chip);});
+    if(!buildFunbar._weatherTimer){
+      buildFunbar._weatherTimer=1;
+      window.__koala.every(600000,function(){
+        var c=document.querySelector('#koala-funbar .kf-weather');
+        if(c)loadWeather(c);
+      });
+    }
     return bar;
   }
   function buildStory(){
@@ -1312,6 +1546,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     return box;
   }
   function place(){
+    if(!window.__koala.isDashboard())return;
     var bar=buildFunbar(),story=buildStory();
     var anchor=document.getElementById('koala-arena')||
                document.getElementById('koala-overview')||
@@ -1325,7 +1560,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   }
   function fmtGB(b){return b>=1073741824?(b/1073741824).toFixed(1)+' GB':
     Math.round(b/1048576)+' MB';}
-  function renderStory(servers){
+  function renderStory(servers,meta){
     var t=document.getElementById('ks-text');if(!t||!servers.length)return;
     var online=servers.filter(function(s){return window.__koala.online(s);});
     var best=null;
@@ -1343,6 +1578,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     t.textContent='';
     function add(txt,bold){t.appendChild(bold?el('b',null,txt):
       document.createTextNode(txt));}
+    if(meta&&meta.stale)
+      add('⚠數據已過期（'+window.__koala.ageText(meta.at)+'），故事凍結在上次更新：');
     add(servers.length+' 台小機器今天有 ');add(online.length+' 台在線',true);add('，');
     if(best){add('跑得最快的是 ');add(best.name,true);
       add('，到'+best.carrier+'只要 ');add(best.ms+'ms',true);add('，眨個眼就到了。');}
@@ -1355,6 +1592,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   // (sum of boot_time ages from /api/servers; never fabricated).
   var uptimeDays=null;
   function polishStats(){
+    if(!window.__koala.isDashboard())return;
     var card=document.querySelector('.mikus-global-stats');
     if(card&&!card.querySelector('#koala-stats-anim')){
       var vd=document.createElement('video');vd.id='koala-stats-anim';
@@ -1391,6 +1629,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   // only mutates while the old text/href is present, so the
   // MutationObserver cannot loop; Vue re-renders get re-fixed.
   function polishFooter(){
+    if(!window.__koala.isDashboard())return;
     var nodes=document.querySelectorAll('a,span,div,footer,p');
     nodes.forEach(function(n){
       var txt=n.textContent||'';
@@ -1414,12 +1653,14 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     });
   }
   var loading=false;
+  function applyStory(servers,meta){
+    renderStory(servers,meta);
+    uptimeDays=servers.reduce(function(a,s){var bt=Number(s.boot_time||0);if(bt>0&&bt<1e10)bt*=1000;var dd=bt>0?Math.floor((Date.now()-bt)/86400000):0;return a+((dd>=0&&dd<36500)?dd:0);},0);
+    polishStats();
+  }
   function loadStory(){
-    if(loading)return;loading=true;
-    window.__koala.fetchJson('/api/servers',15000)
-      .then(function(d){if(d&&d.servers){renderStory(d.servers);
-        uptimeDays=d.servers.reduce(function(a,s){var bt=Number(s.boot_time||0);if(bt>0&&bt<1e10)bt*=1000;var dd=bt>0?Math.floor((Date.now()-bt)/86400000):0;return a+((dd>=0&&dd<36500)?dd:0);},0);
-        polishStats();}})
+    if(loading||!window.__koala.isDashboard())return;loading=true;
+    window.__koala.fetchServers(false)
       .catch(function(){}).then(function(){loading=false;});
   }
   // mascot dialogue: large varied pool, shuffle-bag (no repeat until pool exhausted)
@@ -1534,7 +1775,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     return '都凌晨啦，我陪你，但也要睡覺哦';
   }
   function buildMascot(){
-    if(document.getElementById('koala-mascot'))return;
+    if(!window.__koala.isDashboard()||document.getElementById('koala-mascot'))return;
     var m=el('div',null,'🐨');m.id='koala-mascot';m.title='點我';
     m.setAttribute('role','button');m.setAttribute('tabindex','0');
     m.setAttribute('aria-label','小考拉，點我聊天');
@@ -1578,10 +1819,21 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     try{if(document.fonts&&document.fonts.load){document.fonts.load('400 16px "jfOpenHuninn"');document.fonts.load('700 16px "jfOpenHuninn"');document.fonts.load('400 16px "FakePearl"');}}catch(e){}
     if(store('koala-font')==='off')
       document.documentElement.classList.add('koala-font-off');
-    showSplash();buildSky();place();buildMascot();polishStats();polishFooter();tryPlayBgm();
-    applyTheme(store('koala-theme')||'sakura');
+    showSplash();buildSky();place();buildMascot();polishStats();polishFooter();
+    if(window.__koala.isDashboard())tryPlayBgm();
+    if(window.__koala.isDashboard())applyTheme(store('koala-theme')||'sakura');
+    document.addEventListener('koala-route-leave',function(){
+      document.documentElement.removeAttribute('data-koala-theme');
+      document.documentElement.classList.remove('koala-fx-on','koala-fx-off');
+    });
+    document.addEventListener('koala-route-enter',function(){
+      applyTheme(store('koala-theme')||'sakura');applyFx();
+    });
     loadStory();
-    window.__koala.every(20000,loadStory);
+    window.__koala.onServers(function(servers,meta){
+      if(document.getElementById('koala-story'))applyStory(servers,meta);
+    });
+    window.__koala.every(60000,loadStory);
     window.__koala.onDom(function(){
       if(!document.getElementById('koala-funbar')||!document.getElementById('koala-story')){place();loadStory();}
       else place();
@@ -1634,7 +1886,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 
 // koala-globe-v20: 3D dotted-earth, flow arcs, live legend
 (function(){
-  if(window.__koala.isAdmin())return;
   var NODES=[
     {name:'🇹🇼 台灣',key:'台灣',lat:25.03,lon:121.56,color:'#34d399',dx:34,dy:14},
     {name:'🇰🇷 韓國春川',key:'韓國春川',lat:37.88,lon:127.73,color:'#818cf8',dx:26,dy:-36},
@@ -1886,13 +2137,18 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       new IntersectionObserver(function(en){visible=en[0].isIntersecting;}).observe(el);
     }
     var lastDraw=0;
-    (function loop(t){
-      requestAnimationFrame(loop);
-      if(document.hidden)return;
+    el._koalaLoop=function loop(t){
+      // Stop scheduling entirely when removed/hidden: no rAF burn
+      // on detail/admin/background tabs (v82 item 24). place() and
+      // visibilitychange restart it.
+      if(!document.body.contains(el)||document.hidden){
+        el._koalaRaf=null;return;
+      }
+      el._koalaRaf=requestAnimationFrame(loop);
+      if(!visible)return;
       var _r=el.getBoundingClientRect();
       if(_r.bottom<-80||_r.top>innerHeight+80)return;
       if(t&&t-lastDraw<33)return;lastDraw=t||0;
-      if(!document.body.contains(el))return;/*koala-globe-guard-v44*/
       if(!dragging&&!reduced){
         if(Math.abs(velX)>0.01||Math.abs(velY)>0.0004){
           rot+=velX;tilt=Math.max(-0.9,Math.min(0.9,tilt+velY));
@@ -1900,21 +2156,29 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         }else if(Date.now()>resumeAt)rot+=0.055;
       }
       try{draw(cv,t||0);}catch(e){try{draw(cv,0);}catch(_e){}}
-    })(0);
+    };
+    document.addEventListener('visibilitychange',function(){
+      if(!document.hidden&&document.body.contains(el)&&!el._koalaRaf)
+        el._koalaLoop(0);
+    });
     return el;
   }
+  function renderLatency(servers,meta){
+    var stale=!!(meta&&meta.stale);
+    servers.forEach(function(s){
+      var b=chipEls[s.name];
+      if(b)b.textContent=' · 電信 '+((window.__koala.online(s)&&window.__koala.validPing(s.ping_ct))?Math.round(s.ping_ct)+'ms':'—')+(stale?' ⚠過期':'');
+    });
+  }
   function loadLatency(){
-    window.__koala.fetchJson('/api/servers',15000)
-      .then(function(d){
-        if(!d||!d.servers)return;
-        d.servers.forEach(function(s){
-          var b=chipEls[s.name];
-          if(b)b.textContent=' · 電信 '+((window.__koala.online(s)&&window.__koala.validPing(s.ping_ct))?Math.round(s.ping_ct)+'ms':'—');
-        });
-      }).catch(function(){});
+    if(!window.__koala.isDashboard())return;
+    window.__koala.fetchServers(false).catch(function(){});
   }
   function place(){
+    if(!window.__koala.isDashboard())return;
     var el=build();
+    if(el._koalaLoop&&!el._koalaRaf&&!document.hidden)
+      setTimeout(function(){if(document.body.contains(el)&&!el._koalaRaf)el._koalaLoop(0);},0);
     if(el.parentNode)return;
     var visitor=document.getElementById('koala-visitor');
     if(visitor&&visitor.parentNode){
@@ -1930,7 +2194,10 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   }
   function start(){
     place();loadLatency();
-    window.__koala.every(20000,loadLatency);
+    window.__koala.onServers(function(servers,meta){
+      if(document.getElementById('koala-globe'))renderLatency(servers,meta);
+    });
+    window.__koala.every(60000,loadLatency);
     window.__koala.onDom(function(){if(!document.getElementById('koala-globe'))place();});
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);
@@ -1940,7 +2207,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 
 // koala-arena-v20: carrier x server heatmap, badges, conclusion
 (function(){
-  if(window.__koala.isAdmin())return;
   var ACCENT={'美國':'#f472b6','韓國春川':'#818cf8','台灣':'#34d399'};
   var FLAG={'US':'🇺🇸 ','KR':'🇰🇷 ','TW':'🇹🇼 '};
   var ORDER={'台灣':0,'韓國春川':1,'美國':2};
@@ -1980,7 +2246,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     if(box)return box;
     box=el('div');box.id='koala-arena';
     box.appendChild(el('div','ka-title','線路擂台 · 湖南用哪台最快'));
-    box.appendChild(el('div','ka-sub','綜合分 = 近8次成功樣本中位延遲 + 丟包%×10ms · 分低者勝 · 丟包為TCP探測樣本率(0%=樣本內無丟失) · 離線不排名 · 每 20 秒更新'));
+    box.appendChild(el('div','ka-sub','綜合分 = 近8次成功樣本中位延遲 + 丟包%×10ms · 分低者勝 · 丟包為TCP探測樣本率(0%=樣本內無丟失) · 離線/丟包未知不排名 · 即時推送更新'));
     var scale=el('div','ka-scale');
     scale.appendChild(el('span',null,'15ms · 快'));
     scale.appendChild(el('span','ka-grad'));
@@ -1998,6 +2264,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     return box;
   }
   function place(){
+    if(!window.__koala.isDashboard())return;
     var box=build();
     var ov=document.getElementById('koala-overview');
     if(ov&&ov.parentNode){
@@ -2009,7 +2276,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var globe=document.getElementById('koala-globe');
     if(globe&&globe.parentNode)globe.parentNode.insertBefore(box,globe.nextSibling);
   }
-  function render(servers){
+  function render(servers,meta){
     servers=servers.slice().sort(function(a,b){
       return (ORDER[a.name]!=null?ORDER[a.name]:9)-(ORDER[b.name]!=null?ORDER[b.name]:9);
     });
@@ -2048,16 +2315,25 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         var on=window.__koala.online(s);
         var fk=c.key.replace('ping_','');
         var rawSeries=Array.isArray(s.ping)?s.ping:[];
-        var series=rawSeries.map(function(r){return r&&r[fk];})
-          .filter(function(x){return window.__koala.validPing(x);}).slice(-8);
+        // Stale samples (timestamped entries older than the 2h
+        // latency window) never rank; sentinels never sample.
+        var series=rawSeries.filter(function(r){
+            if(!r||!window.__koala.validPing(r[fk]))return false;
+            var ts=Number(r.ts||r.timestamp||r.time||0);
+            if(ts>0){if(ts<1e10)ts*=1000;
+              if(Date.now()-ts>2*3600000)return false;}
+            return true;
+          }).map(function(r){return r[fk];}).slice(-8);
         var med=null;
         if(on){
           if(series.length)med=window.__koala.median(series);
           else if(!rawSeries.length&&window.__koala.validPing(s[c.key]))med=s[c.key];
         }
         var loss=window.__koala.clampLoss(s[c.loss]);
+        // Unknown loss is not 0%: unmeasured cells show their
+        // median but are excluded from ranking/conclusion.
         return {on:on,med:med,n:series.length,loss:loss,
-          score:(med!=null)?med+(loss||0)*10:null};
+          score:(med!=null&&loss!=null)?med+loss*10:null};
       });
       var present=cells.map(function(x){return x.score;})
         .filter(function(v){return v!=null;}).sort(function(a,b){return a-b;});
@@ -2085,7 +2361,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         td.appendChild(el('small',null,' ms'));
         // Loss always shown incl. 0% when measured; offline = unknown.
         var lossEl=el('span','ka-loss '+((cell.on&&cell.loss!=null&&cell.loss>0)?'bad':'ok'),
-          '丟包 '+((cell.on&&cell.loss!=null)?cell.loss+'%':'—'));
+          '丟包 '+((cell.on&&cell.loss!=null)?cell.loss+'%':'未知'));
         td.appendChild(lossEl);
         if(!cell.on)td.appendChild(el('span','ka-n','離線')); // median-of-8 kept in calc/subtitle; per-cell n hidden per user
         var bar=el('div','ka-bar');var fill=document.createElement('i');
@@ -2094,19 +2370,24 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         tr.appendChild(td);
       });
       tbody.appendChild(tr);
+      if(c.key!=='ping_node_1'){
+        cells.forEach(function(cell,i){
+          if(cell.score!=null&&(!bestOverall||cell.med<bestOverall.ms))
+            bestOverall={name:servers[i].name,ms:Math.round(cell.med*10)/10,carrier:c.short};
+        });
+      }
       if(winners.length&&c.key!=='ping_node_1'){
         winners.forEach(function(i){
           wins[servers[i].name]=(wins[servers[i].name]||0)+1;
-          if(!bestOverall||best<bestOverall.score)
-            bestOverall={name:servers[i].name,ms:Math.round(cells[i].med*10)/10,score:best,carrier:c.short};
         });
         var chip=el('span','ka-chip');
         var names=winners.map(function(i){return servers[i].name;});
         chip.appendChild(document.createTextNode(c.short+(winners.length>1?'並列 ':'選 ')));
         chip.appendChild(el('b',null,names.join('、')));
         var w0=cells[winners[0]];
-        chip.appendChild(document.createTextNode('（'+(Math.round(w0.med*10)/10)+'ms · 丟包 '+(w0.loss!=null?w0.loss:0)+'%'+
-          (second!=null?',綜合分領先第二 '+(Math.round((second-best)*10)/10)+' 分':'')+'）'));
+        chip.appendChild(document.createTextNode('（'+(Math.round(w0.med*10)/10)+'ms · 丟包 '+(w0.loss!=null?w0.loss+'%':'未知')+
+          (second!=null?',綜合分領先第二 '+(Math.round((second-best)*10)/10)+' 分'
+            :(present.length===1?',僅此台有完整數據':''))+'）'));
         verdict.appendChild(chip);
       }
     });
@@ -2120,6 +2401,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       function add(txt,bold){
         concl.appendChild(bold?el('b',null,txt):document.createTextNode(txt));
       }
+      if(meta&&meta.stale)
+        add('⚠數據已過期（'+window.__koala.ageText(meta.at)+'），結論凍結：');
       add('結論：');
       if(ranked.length&&ranked[0].w>0){
         var topW=ranked[0].w;
@@ -2166,15 +2449,17 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   }
   var loading=false;
   function load(){
-    if(loading)return;loading=true;
-    window.__koala.fetchJson('/api/servers',15000)
-      .then(function(d){if(d&&d.servers)render(d.servers);})
+    if(loading||!window.__koala.isDashboard())return;loading=true;
+    window.__koala.fetchServers(false)
       .catch(function(){})
       .then(function(){loading=false;});
   }
   function start(){
     place();load();
-    window.__koala.every(20000,load);
+    window.__koala.onServers(function(servers,meta){
+      if(document.getElementById('koala-arena'))render(servers,meta);
+    });
+    window.__koala.every(60000,load);
     window.__koala.onDom(function(){if(!document.getElementById('koala-arena')){place();load();}else place();});
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);
@@ -2184,7 +2469,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 
 // koala-bw-v22: bandwidth chips (port specs, measured in tips)
 (function(){
-  if(window.__koala.isAdmin())return;
   var BW={
     '台灣':{t:'帶寬 1Gbps',tip:'端口規格 1Gbps；實測 ↓1.38G ↑490M（Cloudflare 節點多流 2026-12-25）'},
     '韓國春川':{t:'帶寬 50M',tip:'端口規格 50M；實測 ↓48M ↑47M（Cloudflare 節點多流 2026-12-25）'},
@@ -2199,6 +2483,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     return Object.keys(BW).find(function(n){return card.textContent.indexOf(n)!==-1;});
   }
   function render(){
+    if(!window.__koala.isDashboard())return;
     document.querySelectorAll('#koala-overview .ko-card').forEach(function(card){
       if(card.querySelector('.ko-bw'))return;
       var n=nameOf(card);if(!n)return;
@@ -2224,7 +2509,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 // koala-bw-end
 // koala-i18n-v37: EN/JA for custom sections + upstream language sync
 (function(){
-  if(window.__koala.isAdmin())return;
   // [zh, en, ja] longest-first applied
   var D=[
   ['現在','Now','現在'],
@@ -2237,7 +2521,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   ['小考拉 BGM','Koala BGM','小考拉 BGM'],
   ['小考拉','Koala','小考拉'],
   ['領域','Domain','領域'],
-  ['小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測','Koala VPS Monitor · Hunan carrier latency updates every 20s · route labels measured by each VPS every 6h','小考拉 VPS 監視 · 湖南3キャリア遅延は20秒ごとに更新 · 回線ラベルは各VPSが6時間ごとに実測'],
+  ['小考拉的 VPS 探針 · 湖南三網延遲即時推送更新 · 線路標籤由 VPS 每 6 小時自動實測','Koala VPS Monitor · Hunan carrier latency live push updates · route labels measured by each VPS every 6h','小考拉 VPS 監視 · 湖南3キャリア遅延はリアルタイム更新 · 回線ラベルは各VPSが6時間ごとに実測'],
   ['平安夜快樂！雪花飄飄，三台機器陪你過節 ','Merry Christmas Eve! Snow is falling, three servers keep you company ','クリスマスイブおめでとう！雪が舞い、3台のサーバーが一緒にお祝い '],
   ['綜合分 = 近8次中位延遲 + 丟包%×10ms · 分低者勝 · 丟包為TCP探測樣本率(0%=樣本內無丟失) · 每 20 秒更新','Score = median latency (last 8) + loss%×10ms · lowest wins · loss = TCP probe sample rate','スコア = 直近8回中央値 + ロス%×10ms · 低いほど勝ち'],
   ['串流解鎖','Streaming unlock','配信解錠'],['檢測於','Checked','確認'],['每 3 小時更新','updates every 3h','3時間ごとに更新'],['數據偏舊','stale','古いデータ'],['線路擂台 · 湖南用哪台最快','Route arena · fastest to Hunan','回線アリーナ'],['本月流量','Monthly traffic','今月の通信量'],['磁碟','Disk','ディスク'],['負載 / 連接','Load / conn','負荷 / 接続'],
@@ -2519,7 +2803,23 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
       document.title=translate(window.__koTitleOrig,lang);
     }
   }
-  function apply(){if(applying)return;applying=true;try{walk(document.body);}catch(e){}applying=false;markToggle();}
+  var everTranslated=false;
+  function apply(){
+    if(applying||!window.__koala.isDashboard())return;
+    // zh needs no scan unless restoring previously translated text.
+    if(lang==='zh'&&!everTranslated){markToggle();return;}
+    applying=true;
+    try{
+      // Scoped scan (v82 item 24): koala sections + injected card
+      // boxes + stats only, never the whole Vue document.
+      var roots=document.querySelectorAll(
+        '[id^="koala-"],.city-ping-box,.stream-unlock-box,.ko-bw,'+
+        '.mikus-global-stats,.global-stats');
+      roots.forEach(function(r){walk(r);});
+      if(lang!=='zh')everTranslated=true;
+    }catch(e){}
+    applying=false;markToggle();
+  }
   var LANGS=[['zh','繁體中文','🇹🇼'],['en','English','🇺🇸'],['ja','日本語','🇯🇵']];
   function langName(l){for(var i=0;i<LANGS.length;i++)if(LANGS[i][0]===l)return LANGS[i][1];return LANGS[0][1];}
   function markToggle(){
@@ -2540,7 +2840,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     location.href=u.toString();
   }
   function toggle(){
-    if(document.getElementById('koala-lang-toggle'))return;
+    if(!window.__koala.isDashboard()||document.getElementById('koala-lang-toggle'))return;
     var box=document.createElement('div');box.id='koala-lang-toggle';
     var menu=document.createElement('div');menu.id='koala-lang-menu';
     menu.setAttribute('role','menu');menu.setAttribute('aria-label','Language / 語言 / 言語');
@@ -2608,8 +2908,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     var t=null;
     window.__koala.onDom(function(){
       if(applying)return;
-      clearTimeout(t);t=setTimeout(function(){toggle();apply();},60);
-    },{characterData:true});
+      clearTimeout(t);t=setTimeout(function(){toggle();apply();},250);
+    });
     window.addEventListener('languageChanged',function(e){
       var l=e.detail&&e.detail.lang;
       lang=(l==='en')?'en':(l==='ja'?'ja':(l&&l.indexOf('zh')===0?'zh':'en'));
@@ -2627,7 +2927,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 // koala-splash-v37: full-screen flashy video intro; tap starts BGM
 // via the existing first-interaction listener (respects koala-bgm=off)
 (function(){
-  if(window.__koala.isAdmin()||document.getElementById('koala-intro-v37'))return;
+  if(!window.__koala.isDashboard()||document.getElementById('koala-intro-v37'))return;
   var lang='zh';
   try{
     var p=new URLSearchParams(location.search).get('lang');
@@ -2663,7 +2963,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     box.setAttribute('aria-label',T.tap);
     function mkVideo(cls){
       var el=document.createElement('video');el.className=cls;
-      el.src='/koala/splash-1080p60.mp4?v=81';
+      el.src='/koala/splash-1080p60.mp4?v=82';
       el.muted=true;el.loop=true;el.playsInline=true;
       el.setAttribute('muted','');el.setAttribute('playsinline','');
       el.setAttribute('webkit-playsinline','');el.setAttribute('aria-hidden','true');
@@ -2715,7 +3015,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     fitSub();
     // Dynamic subtitle: follow live server list (panel order), fallback stays
     try{
-      window.__koala.fetchJson('/api/servers',15000).then(function(d){
+      window.__koala.fetchServers(false).then(function(m){var d=m.data;
         var list=(d&&d.servers)||[];
         list=list.filter(function(x){return x&&x.name&&String(x.is_hidden)!=='1';});
         list.sort(function(a,b){
@@ -2760,7 +3060,6 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 
 // koala-premium-v37: SVG icons, hide $ finance, block stats finance modal, theme fallback
 (function(){
-  if(window.__koala.isAdmin())return;
   try{
     if(localStorage.getItem('koala-theme')==='kaoruhana')localStorage.removeItem('koala-theme');
     if(document.documentElement.getAttribute('data-koala-theme')==='kaoruhana')
@@ -2794,6 +3093,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     }
   }
   function polish(){
+    if(!window.__koala.isDashboard())return;
     TITLES.forEach(function(x){
       var el=document.querySelector(x[0]);
       if(el&&!el.querySelector('.ko-ico')){stripEmojiText(el);el.insertBefore(icon(x[1]),el.firstChild);}
@@ -2817,6 +3117,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   }
   // stats card must not open finance modal
   document.addEventListener('click',function(e){
+    if(!window.__koala.isDashboard())return;
     var t=e.target;
     if(t&&t.closest&&t.closest('.mikus-global-stats,.global-stats,[data-koala-uptime-v25]')){
       e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();

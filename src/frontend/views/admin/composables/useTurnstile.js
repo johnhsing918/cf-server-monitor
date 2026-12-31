@@ -15,6 +15,7 @@ export function useTurnstile() {
   const turnstileSiteKey = ref('')
   const turnstileToken = ref('')
   const turnstileVerified = ref(false)
+  const turnstileLoginReady = ref(false)
   let widgetId = null
   let configRequestVersion = 0
 
@@ -68,6 +69,11 @@ export function useTurnstile() {
 
     turnstileEnabled.value = isTurnstileValueEnabled(config.turnstile_enabled)
     turnstileLoginEnabled.value = isTurnstileValueEnabled(config.turnstile_login_enabled)
+    // Backend reports ready only when both site and secret keys are
+    // configured; rendering still keys off enabled + site_key so a
+    // half-configured deployment fails honestly at login instead of
+    // hiding the widget.
+    turnstileLoginReady.value = config.turnstile_login_ready === true
 
     const requiresTurnstile = turnstileEnabled.value || turnstileLoginEnabled.value
     turnstileSiteKey.value = requiresTurnstile ? (config.turnstile_site_key || '') : ''
@@ -85,6 +91,7 @@ export function useTurnstile() {
     try {
       turnstileEnabled.value = false
       turnstileLoginEnabled.value = false
+      turnstileLoginReady.value = false
       turnstileSiteKey.value = ''
       turnstileToken.value = getTurnstileToken()
       turnstileVerified.value = false
@@ -120,6 +127,7 @@ export function useTurnstile() {
     turnstileSiteKey,
     turnstileToken,
     turnstileVerified,
+    turnstileLoginReady,
     hasSharedTurnstileVerified,
     loadTurnstileConfig,
     renderTurnstile,

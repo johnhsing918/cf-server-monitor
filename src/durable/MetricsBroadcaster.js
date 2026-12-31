@@ -8,16 +8,20 @@
 // - 后端 /update WSS 由本 DO 接收 Agent 指标，并向所有订阅者广播。
 // - 兼容旧 POST 上报，/update 处理器在成功写入 DB 后会调用 /__do_push/<id>。
 //
-// - 前端订阅连接使用 DO WebSocket Hibernation API，闲置时休眠以节省资源。
+// - 前端订阅与 Agent 上报连接都使用 DO WebSocket Hibernation API
+//   (state.acceptWebSocket + tags/attachment)，闲置时 DO 休眠、不计 duration。
 //   通过 setWebSocketAutoResponse 自动响应 ping，无需唤醒 DO。
-// - Agent 上报连接使用标准 WebSocket API，避免高频指标消息计为 hibernation wakeup。
+//   入站 WS 消息按 20:1 计 DO requests；无前端订阅时 Agent 被 ack 提示降到
+//   report_interval 上报，广播/批处理工作直接跳过（v82 item 1 配额根治）。
+// - 未认证 Agent socket 的清理不靠 setTimeout（会阻止休眠），而是靠
+//   attachment 里的 authDeadlineAt + DO alarm / 下一条消息 / 新连接准入时清扫。
 
 import { saveMetricsHistory } from '../database/schema.js';
 import { evaluateTrafficAlert } from '../services/notification.js';
 import { ensureServerOptimization } from '../database/indexOptimization.js';
 import { getServerDetail, clearServerDetailCache } from '../utils/cache.js';
-import { getWssReportScheduleState, loadSiteSettings } from '../utils/settings.js';
-import { verifyAgentSecret, readJsonLimited, BodyTooLargeError } from '../utils/security.js';
+import { loadSiteSettings } from '../utils/settings.js';
+import { verifyAgentSecret, readJsonLimited, BodyTooLargeError, sha256Hex } from '../utils/security.js';
 import {
   AGENT_CONFIG_MD5_HEADER,
   AGENT_CONFIG_LEGACY_SCHEMA_VERSION,
@@ -25,6 +29,7 @@ import {
   AGENT_CONFIG_SCHEMA_VERSION,
   DEFAULT_WSS_REPORT_INTERVAL,
   describeAgentConfig,
+  getStrictWssReportScheduleState,
   normalizeWssReportInterval,
   normalizeAgentConfigSchemaVersion,
   serializeCorrection
@@ -37,6 +42,7 @@ import {
   normalizeAgentVersion,
   normalizeCorrectionValue,
   normalizeMetricSamples,
+  sanitizeBroadcastMetrics,
   toBroadcastSamples
 } from '../handlers/update.js';
 import {
@@ -60,14 +66,40 @@ const MAX_FRONTEND_WS = 200;
 const MAX_FRONTEND_WS_PER_IP = 20;
 const MAX_AGENT_WS = 1000;
 const MAX_AGENT_WS_PER_SERVER = 3;
+const MAX_AGENT_WS_PER_IP = 30;
+// Reconnect-storm caps (v82 item 9): new sockets per IP per minute inside
+// the DO, on top of the Worker-isolate limiter in handlers/update.js.
+const FRONTEND_WS_CONNECTS_PER_IP_PER_MINUTE = 60;
+const AGENT_WS_CONNECTS_PER_IP_PER_MINUTE = 30;
+const WS_CONNECT_RATE_WINDOW_MS = 60 * 1000;
 const AGENT_AUTH_TIMEOUT_MS = 10000;
+// Established-session bounds (v82 item 13): sockets are closed at expiry so
+// the client reconnects and re-authenticates; private frontend sockets are
+// additionally revalidated against token_version / app-password fingerprint
+// on subscribe and at most every FRONTEND_REVALIDATE_INTERVAL_MS on message
+// or alarm sweep.
+const FRONTEND_PRIVATE_SESSION_MS = 12 * 60 * 60 * 1000;
+const FRONTEND_PUBLIC_SESSION_MS = 24 * 60 * 60 * 1000;
+const AGENT_SESSION_MS = 24 * 60 * 60 * 1000;
+const FRONTEND_REVALIDATE_INTERVAL_MS = 5 * 60 * 1000;
+const FRONTEND_SUBSCRIBE_MIN_INTERVAL_MS = 250;
+const FRONTEND_SUBSCRIBES_PER_MINUTE = 30;
+const FRONTEND_MESSAGES_PER_MINUTE = 120;
+const AGENT_MESSAGES_PER_MINUTE = 240;
+const AGENT_SCHEDULE_RECHECK_MS = 5 * 60 * 1000;
+const AGENT_CONFIG_ACK_CACHE_MS = 5 * 60 * 1000;
+const HIDDEN_REFRESH_INTERVAL_MS = 60 * 1000;
+const PROJECTION_REFRESH_INTERVAL_MS = 60 * 1000;
+const ALARM_SWEEP_INTERVAL_MS = 5 * 60 * 1000; // matches revalidate interval; bounds revocation lag for silent sockets
 const FRONTEND_WS_MAX_MESSAGE_BYTES = 16384;
 const MAX_SERVER_ID_LENGTH = 64;
 const SERVER_ID_PATTERN = /^[A-Za-z0-9._:-]+$/;
+const WS_GOING_AWAY = 1001;
 const WS_POLICY_VIOLATION = 1008;
 const WS_MESSAGE_TOO_BIG = 1009;
 const WS_TRY_AGAIN_LATER = 1013;
 const AGENT_REPORT_KIND = 'agent-report';
+const FRONTEND_KIND = 'frontend';
 const AGENT_WSS_MODE_HEADER = 'X-Agent-Wss-Mode';
 const AGENT_WSS_REASON_HEADER = 'X-Agent-Wss-Reason';
 const AGENT_WSS_SCHEDULE_INACTIVE = 'wss_schedule_inactive';
@@ -181,6 +213,80 @@ function maskPublicIpUpdate(update) {
   return {
     ...update,
     samples: update.samples.map(maskPublicIpSample)
+  };
+}
+
+// show_* projection for public subscribers (v82 item 11), mirroring
+// handlers/dashboard.js withoutPrivateServerFields: the groups an operator
+// hid in settings must not ride along in WS payloads either.
+const SHOW_PRICE_FIELDS = ['price', 'currency', 'billing_cycle'];
+const SHOW_EXPIRE_FIELDS = ['expire_date'];
+const SHOW_TRAFFIC_FIELDS = [
+  'traffic_limit', 'traffic_calc_type', 'reset_day',
+  'net_rx_monthly', 'net_tx_monthly'
+];
+const SHOW_THREE_NET_FIELDS = [
+  'ping', 'loss',
+  'ping_ct', 'ping_cu', 'ping_cm', 'ping_bd',
+  'ping_node_1', 'ping_node_2', 'ping_node_3', 'ping_node_4',
+  'loss_ct', 'loss_cu', 'loss_cm', 'loss_bd',
+  'loss_node_1', 'loss_node_2', 'loss_node_3', 'loss_node_4'
+];
+// Fail closed until the real settings are known.
+const SHOW_ALL_HIDDEN = Object.freeze({
+  showPrice: false, showExpire: false, showTf: false, showThreeNet: false
+});
+
+function showFlagsFromSettings(settings = {}) {
+  return {
+    showPrice: settings?.show_price === 'true',
+    showExpire: settings?.show_expire === 'true',
+    showTf: settings?.show_tf === 'true',
+    showThreeNet: settings?.show_three_net_details === 'true'
+  };
+}
+
+// Compact '1111' header from handlers/update.js (price/expire/tf/three-net).
+function parseShowFlagsHeader(value) {
+  const raw = String(value || '').trim();
+  if (!/^[01]{4}$/.test(raw)) return null;
+  return {
+    showPrice: raw[0] === '1',
+    showExpire: raw[1] === '1',
+    showTf: raw[2] === '1',
+    showThreeNet: raw[3] === '1'
+  };
+}
+
+function stripShowGatedFields(data, show) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const gated = [
+    ...(show.showPrice ? [] : SHOW_PRICE_FIELDS),
+    ...(show.showExpire ? [] : SHOW_EXPIRE_FIELDS),
+    ...(show.showTf ? [] : SHOW_TRAFFIC_FIELDS),
+    ...(show.showThreeNet ? [] : SHOW_THREE_NET_FIELDS)
+  ];
+  if (gated.length === 0) return data;
+  if (!gated.some(field => Object.prototype.hasOwnProperty.call(data, field))) return data;
+  const stripped = { ...data };
+  for (const field of gated) delete stripped[field];
+  return stripped;
+}
+
+function projectPublicUpdate(update, show) {
+  if (!update || !Array.isArray(update.samples)) return update;
+  return {
+    ...update,
+    samples: update.samples.map(sample => {
+      if (!sample || typeof sample !== 'object') return sample;
+      for (const field of ['data', 'payload', 'metrics']) {
+        if (sample[field] && typeof sample[field] === 'object' && !Array.isArray(sample[field])) {
+          const projected = stripShowGatedFields(sample[field], show);
+          return projected === sample[field] ? sample : { ...sample, [field]: projected };
+        }
+      }
+      return sample;
+    })
   };
 }
 
@@ -311,14 +417,20 @@ export class MetricsBroadcaster {
     this.resourceAlertCacheActiveUntil = 0;
     this.agentServerDetails = new Map();
     this.agentHistoryWrites = new Map();
-    this.standardAgentWebSocketCount = 0;
-    this.standardAgentWebSockets = new Set();
     this.lastAgentRealtimeHintAt = 0;
     this.pendingFrontendBroadcasts = new Map();
     this.frontendBroadcastTimer = null;
     this.pendingFrontendBroadcastTs = 0;
     this.hiddenServerIds = new Set();
     this.hiddenLoadedAt = 0;
+    // Last known public projection (show_* + auth epoch inputs); refreshed
+    // from settings at most once a minute while the DO is awake anyway.
+    this.projectionCache = null;
+    this.projectionLoadedAt = 0;
+    // Per-IP new-connection rate windows. In-memory only: while a storm is
+    // in progress the DO stays awake and the map persists; after hibernation
+    // the attachment-based concurrency caps still bound total sockets.
+    this.connectRateWindows = new Map();
 
     // 自动响应 ping 心跳，DO 无需被唤醒
     // @ts-ignore - Cloudflare Workers 运行时提供 WebSocketRequestResponsePair
@@ -474,14 +586,65 @@ export class MetricsBroadcaster {
   }
 
   _getAgentReportWebSockets() {
-    const sockets = new Set(this.standardAgentWebSockets);
-    for (const ws of this.state.getWebSockets()) {
+    return this.state.getWebSockets().filter(ws => {
       const attachment = ws.deserializeAttachment();
-      if (attachment?.kind === AGENT_REPORT_KIND) {
-        sockets.add(ws);
+      return attachment?.kind === AGENT_REPORT_KIND;
+    });
+  }
+
+  // Per-IP new-connection rate cap; returns retry-after seconds or 0.
+  _checkConnectRate(kind, ip, limit, now = Date.now()) {
+    const key = `${kind}:${String(ip || 'unknown').slice(0, 64)}`;
+    let window = this.connectRateWindows.get(key);
+    if (!window || now - window.windowStart >= WS_CONNECT_RATE_WINDOW_MS) {
+      window = { windowStart: now, count: 0 };
+      this.connectRateWindows.delete(key);
+      this.connectRateWindows.set(key, window);
+      while (this.connectRateWindows.size > 10000) {
+        this.connectRateWindows.delete(this.connectRateWindows.keys().next().value);
       }
     }
-    return Array.from(sockets);
+    window.count += 1;
+    if (window.count <= limit) return 0;
+    return Math.max(1, Math.ceil((window.windowStart + WS_CONNECT_RATE_WINDOW_MS - now) / 1000));
+  }
+
+  _rateLimitedResponse(retryAfterSeconds) {
+    return new Response(JSON.stringify({
+      error: 'rateLimited',
+      code: 429,
+      retryAfterSeconds
+    }), {
+      status: 429,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        'Retry-After': String(retryAfterSeconds)
+      }
+    });
+  }
+
+  // Attachment budget is ~2KB in the hibernation API; a 500-id subscription
+  // can exceed it. Fail the subscribe instead of throwing mid-handler.
+  _serializeAttachmentSafe(ws, attachment) {
+    try {
+      if (JSON.stringify(attachment).length > 1900) return false;
+      ws.serializeAttachment(attachment);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  _isExpiredAttachment(attachment, now = Date.now()) {
+    const expiresAt = Number(attachment?.expiresAt);
+    return Number.isFinite(expiresAt) && expiresAt > 0 && now >= expiresAt;
+  }
+
+  _closeExpiredSocket(ws) {
+    try {
+      ws.close(WS_GOING_AWAY, 'session_expired');
+    } catch (_) {}
   }
 
   _isWebSocketUpgrade(request) {
@@ -495,50 +658,32 @@ export class MetricsBroadcaster {
     } catch (_) {}
   }
 
-  _acceptStandardAgentWebSocket(server, initialAttachment) {
-    // Agent 上报连接使用标准 WebSocket API，避免每条业务消息都成为 hibernation wakeup。
-    // 代价是只要 Agent 长连接存在，本 DO 就不能休眠，会持续产生 duration。
-    server.accept();
+  // Hibernation accept for agent report sockets (v82 item 1). No
+  // server.accept(), no event listeners, no setTimeout: the DO may sleep
+  // between reports and wakes in webSocketMessage() with the attachment
+  // intact. Unauthenticated sockets carry authDeadlineAt and are reaped by
+  // the alarm / next message / next admission sweep, never by a timer that
+  // would keep the DO awake.
+  _acceptAgentWebSocket(server, initialAttachment) {
+    this.state.acceptWebSocket(server, [AGENT_REPORT_KIND]);
+    server.serializeAttachment(initialAttachment || {});
+    return server;
+  }
 
-    const session = { attachment: initialAttachment || {} };
-    const ws = {
-      send: data => server.send(data),
-      close: (code, reason) => server.close(code, reason),
-      serializeAttachment(value) {
-        session.attachment = value || {};
-      },
-      deserializeAttachment() {
-        return session.attachment;
-      }
-    };
-
-    this.standardAgentWebSocketCount += 1;
-    this.standardAgentWebSockets.add(ws);
-    let cleaned = false;
-    const cleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
-      this.standardAgentWebSocketCount = Math.max(0, this.standardAgentWebSocketCount - 1);
-      this.standardAgentWebSockets.delete(ws);
-    };
-
-    server.addEventListener('message', event => {
-      this._handleAgentReportMessage(ws, event.data, ws.deserializeAttachment())
-        .catch(error => {
-          console.warn('[update-ws] Agent standard WebSocket message failed:', error?.message || error);
-          this._closeWsWithError(ws, 'Internal error', 500);
-        });
-    });
-    server.addEventListener('close', cleanup);
-    server.addEventListener('error', cleanup);
-    // Unauthenticated agent sockets must not linger (v81 #7).
-    setTimeout(() => {
-      if (!session.attachment?.authenticated) {
+  _sweepUnauthenticatedAgentSockets(now = Date.now()) {
+    let closed = 0;
+    for (const ws of this._getAgentReportWebSockets()) {
+      const attachment = ws.deserializeAttachment() || {};
+      if (attachment.authenticated) continue;
+      const deadline = Number(attachment.authDeadlineAt);
+      // Missing deadline on an unauthenticated socket is itself expired:
+      // every socket accepted by this code carries one.
+      if (!Number.isFinite(deadline) || deadline <= 0 || now >= deadline) {
         this._closeWsWithError(ws, 'Authentication timeout', 401);
+        closed += 1;
       }
-    }, AGENT_AUTH_TIMEOUT_MS);
-
-    return ws;
+    }
+    return closed;
   }
 
   _closeWsWithError(ws, message, code = 400, extra = {}, closeCode = WS_POLICY_VIOLATION, closeReason = message) {
@@ -552,6 +697,20 @@ export class MetricsBroadcaster {
     try {
       ws.close(closeCode, closeReason);
     } catch (_) {}
+  }
+
+  // 1013 + machine-readable retry hint in both the error frame and the
+  // close reason (browsers expose the reason, not HTTP headers, on WS).
+  _closeWsRateLimited(ws, retryAfterSeconds = 60) {
+    const retry = Math.max(1, Math.min(3600, Math.ceil(retryAfterSeconds) || 60));
+    this._closeWsWithError(
+      ws,
+      'Rate limited',
+      429,
+      { text: 'rate_limited', retryAfterSeconds: retry, retryAfterMs: retry * 1000 },
+      WS_TRY_AGAIN_LATER,
+      `rate_limited retry-after=${retry}`
+    );
   }
 
   _closeWsForInactiveAgentSchedule(ws) {
@@ -730,10 +889,29 @@ export class MetricsBroadcaster {
       return null;
     }
 
-    // 不永久信任附件：每次上报都走 120s 缓存复核，服务器删除后最多 120s 内自动断开。
+    // 不永久信任附件：服务器详情最多信任 120s，删除后 120s 内自动断开。
+    // 时间戳存 attachment 而非仅内存缓存：DO 休眠唤醒后内存缓存已冷，
+    // 若每帧都回源 D1，休眠省下的 duration 又被查询耗时吃掉。
+    const serverCheckedAt = Number(attachment.serverCheckedAt) || 0;
+    const attachmentFresh = attachment.authenticated &&
+      attachment.serverId === serverId &&
+      attachment.historyPartitionId &&
+      Date.now() - serverCheckedAt < AGENT_SERVER_DETAIL_TTL_MS;
     let serverDetail;
+    let detailCheckedAt = serverCheckedAt;
+    if (attachmentFresh) {
+      serverDetail = {
+        id: serverId,
+        history_partition_id: attachment.historyPartitionId,
+        report_interval: Math.round((Number(attachment.reportIntervalMs) || 60000) / 1000),
+        wss_report_interval: Math.round((Number(attachment.wssReportIntervalMs) || 2000) / 1000)
+      };
+    }
     try {
-      serverDetail = await this._getAgentServerDetail(serverId);
+      if (!serverDetail) {
+        serverDetail = await this._getAgentServerDetail(serverId);
+        detailCheckedAt = Date.now();
+      }
     } catch (e) {
       // 查询异常不等于服务器被删除：已认证会话用附件续期，绝不因为 D1 抖动踢掉健康连接。
       // 未认证会话无法续期，用 503 + 1013 让 Agent 稍后重试。
@@ -758,7 +936,7 @@ export class MetricsBroadcaster {
           return other !== ws && a.authenticated && a.serverId === serverId;
         }).length;
         if (sameServer >= MAX_AGENT_WS_PER_SERVER) {
-          this._closeWsWithError(ws, 'Too many connections', 429, {}, WS_TRY_AGAIN_LATER, 'Too many connections');
+          this._closeWsRateLimited(ws, 60);
           return null;
         }
       }
@@ -808,10 +986,19 @@ export class MetricsBroadcaster {
       (attachment.authenticated && Number.isFinite(attachedWssReportIntervalMs) && attachedWssReportIntervalMs > 0
         ? attachedWssReportIntervalMs
         : this._getWssReportIntervalMs(serverDetail));
+    const nowMs = Date.now();
+    const authenticatedAt = attachment.authenticated && Number(attachment.authenticatedAt) > 0
+      ? Number(attachment.authenticatedAt)
+      : nowMs;
     const nextAttachment = {
       ...attachment,
       kind: AGENT_REPORT_KIND,
       authenticated: true,
+      authenticatedAt,
+      // Bounded session: after expiry the socket is closed and the agent
+      // must reconnect and re-present its secret (v82 item 13).
+      expiresAt: authenticatedAt + AGENT_SESSION_MS,
+      serverCheckedAt: detailCheckedAt,
       serverId,
       historyPartitionId: serverDetail.history_partition_id,
       agentVersion,
@@ -820,6 +1007,7 @@ export class MetricsBroadcaster {
       configSchema: agentConfig.schema,
       configMd5: agentConfig.md5
     };
+    delete nextAttachment.authDeadlineAt;
     ws.serializeAttachment(nextAttachment);
 
     return {
@@ -859,13 +1047,35 @@ export class MetricsBroadcaster {
     return { configBody, configPayload, hasCorrection };
   }
 
-  async _buildAgentConfigAck(context) {
+  async _buildAgentConfigAck(context, ws = null) {
     const schemaVersion = normalizeAgentConfigSchemaVersion(context?.agentConfig?.schema);
     if (!context || !context.agentConfig?.requested || !schemaVersion) {
       return null;
     }
 
     const clientMd5 = normalizeConfigMd5(context.agentConfig.md5);
+    // Attachment-cached descriptor fingerprint: when the agent already runs
+    // the config we last verified for this socket (<5min ago) there is no
+    // need to reload settings/server detail on every report frame. A config
+    // change pushed via /agent-config-changed refreshes the fingerprint, and
+    // traffic corrections are never served from cache (they must be seen
+    // promptly), so a cached ack is only used when the last descriptor had
+    // no correction pending.
+    const attachment = context.attachment || {};
+    if (
+      attachment.cfgMd5 &&
+      attachment.cfgSchema === schemaVersion &&
+      attachment.cfgHasCorrection !== true &&
+      clientMd5 === attachment.cfgMd5 &&
+      Date.now() - (Number(attachment.cfgCheckedAt) || 0) < AGENT_CONFIG_ACK_CACHE_MS
+    ) {
+      return {
+        config_schema: schemaVersion,
+        config_md5: attachment.cfgMd5,
+        has_config: false,
+        ua: attachment.cfgUa || ''
+      };
+    }
     try {
       const descriptor = await this._loadAgentConfigDescriptor(context.serverId, false, schemaVersion);
       if (!descriptor) return null;
@@ -889,6 +1099,20 @@ export class MetricsBroadcaster {
         ack.payload = configPayload;
       }
 
+      if (ws && typeof ws.serializeAttachment === 'function') {
+        const current = ws.deserializeAttachment() || attachment;
+        this._serializeAttachmentSafe(ws, {
+          ...current,
+          ...(descriptor.config.wss_report_interval
+            ? { wssReportIntervalMs: descriptor.config.wss_report_interval * 1000 }
+            : {}),
+          cfgMd5: descriptor.md5,
+          cfgSchema: schemaVersion,
+          cfgUa: descriptor.ua || '',
+          cfgHasCorrection: hasCorrection,
+          cfgCheckedAt: Date.now()
+        });
+      }
       return ack;
     } catch (e) {
       console.warn('[update-ws] Failed to build agent configuration:', e?.message || e);
@@ -929,7 +1153,15 @@ export class MetricsBroadcaster {
         continue;
       }
 
-      const nextAttachment = { ...attachment };
+      const nextAttachment = {
+        ...attachment,
+        configMd5: descriptor.md5,
+        cfgMd5: descriptor.md5,
+        cfgSchema: descriptor.config.schema_version,
+        cfgUa: descriptor.ua || '',
+        cfgHasCorrection: hasCorrection,
+        cfgCheckedAt: Date.now()
+      };
       if (Object.prototype.hasOwnProperty.call(descriptor.config, 'wss_report_interval')) {
         nextAttachment.wssReportIntervalMs = descriptor.config.wss_report_interval * 1000;
       } else {
@@ -990,35 +1222,176 @@ export class MetricsBroadcaster {
     return { matched, closed };
   }
 
-  _nextUtcHourAlarmTime() {
-    const nextHour = new Date();
+  _nextUtcHourAlarmTime(now = Date.now()) {
+    const nextHour = new Date(now);
     nextHour.setUTCMinutes(60, 0, 0);
     return nextHour.getTime();
   }
 
-  async _scheduleAgentWssHourAlarm() {
+  // One multiplexed alarm for every hibernation-safe deadline: unauthenticated
+  // agent auth timeout, WSS schedule hour boundary, frontend session expiry /
+  // revalidation sweep. Timers would keep the DO awake; an alarm does not.
+  async _scheduleNextAlarm(now = Date.now()) {
     if (!this.state?.storage || typeof this.state.storage.setAlarm !== 'function') return;
+    const candidates = [];
+    const agentSockets = this._getAgentReportWebSockets();
+    const frontendSockets = this._getFrontendWebSockets();
+    for (const ws of agentSockets) {
+      const attachment = ws.deserializeAttachment() || {};
+      if (!attachment.authenticated) {
+        const deadline = Number(attachment.authDeadlineAt);
+        if (Number.isFinite(deadline) && deadline > 0) candidates.push(deadline);
+      }
+      if (this._isExpiredAttachment(attachment, now)) candidates.push(now + 1000);
+      else if (Number(attachment.expiresAt) > 0) candidates.push(Number(attachment.expiresAt));
+    }
+    if (agentSockets.length > 0) candidates.push(this._nextUtcHourAlarmTime(now));
+    if (frontendSockets.length > 0) {
+      candidates.push(now + ALARM_SWEEP_INTERVAL_MS);
+      for (const ws of frontendSockets) {
+        const attachment = ws.deserializeAttachment() || {};
+        if (Number(attachment.expiresAt) > 0) candidates.push(Number(attachment.expiresAt));
+      }
+    }
     try {
-      await this.state.storage.setAlarm(this._nextUtcHourAlarmTime());
+      if (candidates.length === 0) {
+        if (typeof this.state.storage.deleteAlarm === 'function') {
+          await this.state.storage.deleteAlarm();
+        }
+        return;
+      }
+      await this.state.storage.setAlarm(Math.max(now + 1000, Math.min(...candidates)));
     } catch (e) {
-      console.warn('[update-ws] Failed to schedule WSS hour alarm:', e?.message || e);
+      console.warn('[ws] Failed to schedule alarm:', e?.message || e);
     }
   }
 
+  // Back-compat name: agent connect/config paths schedule the shared alarm.
+  async _scheduleAgentWssHourAlarm() {
+    return this._scheduleNextAlarm();
+  }
+
+  async _refreshProjectionCache(force = false) {
+    const now = Date.now();
+    if (this.projectionCache && now - this.projectionLoadedAt <
+        (force ? 5000 : PROJECTION_REFRESH_INTERVAL_MS)) {
+      return this.projectionCache;
+    }
+    try {
+      const settings = await loadSiteSettings(this.env.DB, { forceRefresh: force });
+      this.projectionCache = {
+        ...showFlagsFromSettings(settings),
+        isPublic: settings?.is_public === 'true',
+        tokenVersion: String(settings?.token_version ?? '1'),
+        appPasswordFingerprint: settings?.app_password
+          ? sha256Hex(String(settings.app_password)).slice(0, 32)
+          : '',
+        loadedAt: now
+      };
+      this.projectionLoadedAt = now;
+    } catch (e) {
+      console.warn('[ws] Failed to refresh projection settings:', e?.message || e);
+    }
+    return this.projectionCache;
+  }
+
+  _publicShowFlags(attachment) {
+    // Prefer whichever source is fresher: the per-socket flags seeded at
+    // connect/subscribe, or the DO cache refreshed since.
+    if (this.projectionCache && this.projectionLoadedAt >= (Number(attachment?.showUpdatedAt) || 0)) {
+      return this.projectionCache;
+    }
+    if (attachment?.show && typeof attachment.show === 'object') return attachment.show;
+    return this.projectionCache || SHOW_ALL_HIDDEN;
+  }
+
+  // Revalidate an established frontend socket (v82 item 13). Returns the
+  // (possibly updated) attachment, or null when the socket was closed.
+  async _revalidateFrontendSocket(ws, attachment, options = {}) {
+    const now = Date.now();
+    if (this._isExpiredAttachment(attachment, now)) {
+      this._closeExpiredSocket(ws);
+      return null;
+    }
+    const due = options.force === true ||
+      now - (Number(attachment.lastAuthCheckAt) || 0) >= FRONTEND_REVALIDATE_INTERVAL_MS;
+    if (!due) return attachment;
+
+    const projection = await this._refreshProjectionCache(options.force === true);
+    if (!projection) {
+      // Settings unreadable: private sockets fail closed, public sockets
+      // keep their seeded projection until the next check.
+      if (attachment.canViewPrivate) {
+        try { ws.close(WS_TRY_AGAIN_LATER, 'auth_revalidation_failed retry-after=60'); } catch (_) {}
+        return null;
+      }
+      return attachment;
+    }
+
+    let revoked = false;
+    if (attachment.canViewPrivate) {
+      if (attachment.authKind === 'jwt') {
+        revoked = !attachment.authEpoch || attachment.authEpoch !== projection.tokenVersion;
+      } else if (attachment.authKind === 'app') {
+        revoked = !attachment.authEpoch ||
+          !projection.appPasswordFingerprint ||
+          attachment.authEpoch !== projection.appPasswordFingerprint;
+      } else {
+        // Private socket without a recorded auth kind/epoch (pre-v82
+        // hibernated socket): force a reconnect so it re-authenticates.
+        revoked = true;
+      }
+    } else if (!projection.isPublic) {
+      revoked = true;
+    }
+    if (revoked) {
+      try { ws.close(WS_POLICY_VIOLATION, 'auth_revoked'); } catch (_) {}
+      return null;
+    }
+
+    const next = {
+      ...attachment,
+      show: {
+        showPrice: projection.showPrice,
+        showExpire: projection.showExpire,
+        showTf: projection.showTf,
+        showThreeNet: projection.showThreeNet
+      },
+      showUpdatedAt: now,
+      lastAuthCheckAt: now
+    };
+    this._serializeAttachmentSafe(ws, next);
+    return next;
+  }
+
   async alarm() {
+    const now = Date.now();
+    this._sweepUnauthenticatedAgentSockets(now);
+
+    for (const ws of this._getAgentReportWebSockets()) {
+      const attachment = ws.deserializeAttachment() || {};
+      if (attachment.authenticated && this._isExpiredAttachment(attachment, now)) {
+        this._closeExpiredSocket(ws);
+      }
+    }
+
     const settings = await loadSiteSettings(this.env.DB, { forceRefresh: true });
-    const scheduleState = getWssReportScheduleState(settings);
+    const scheduleState = getStrictWssReportScheduleState(settings);
     if (!scheduleState.configured) {
       this._closeAgentReportWebSockets();
-      return;
-    }
-    if (!scheduleState.active) {
+    } else if (!scheduleState.active) {
       this._closeInactiveAgentReportWebSockets();
-      return;
     }
-    if (this._getAgentReportWebSockets().length > 0) {
-      await this._scheduleAgentWssHourAlarm();
+
+    if (this._getFrontendWebSockets().length > 0) {
+      await this._refreshHiddenServerIds(true);
+      for (const ws of this._getFrontendWebSockets()) {
+        const attachment = ws.deserializeAttachment() || {};
+        await this._revalidateFrontendSocket(ws, attachment, { force: true });
+      }
     }
+
+    await this._scheduleNextAlarm();
   }
 
   async _handleAgentConfigChanged(request) {
@@ -1034,7 +1407,7 @@ export class MetricsBroadcaster {
 
     if (body?.agentReportModeChanged === true) {
       const settings = await loadSiteSettings(this.env.DB, { forceRefresh: true });
-      const scheduleState = getWssReportScheduleState(settings);
+      const scheduleState = getStrictWssReportScheduleState(settings);
       const result = scheduleState.active
         ? { matched: 0, closed: 0 }
         : (scheduleState.configured
@@ -1113,6 +1486,16 @@ export class MetricsBroadcaster {
       await this._cacheResourceAlertSamples(normalizedUpdates, reportTs);
     }
     this._cacheLatestReportUpdates(normalizedUpdates, reportTs);
+    // No frontend subscribers: skip all broadcast/batch work (v82 item 1).
+    // Latest-cache + resource-alert state above are the only side effects.
+    if (this._getFrontendSubscriberCount() === 0) return;
+    // Hidden/projection state must be loaded before any public delivery;
+    // after hibernation both caches are cold, so refresh (throttled) here
+    // on the async path instead of leaking with an empty hidden set.
+    await Promise.all([
+      this._refreshHiddenServerIds(),
+      this._refreshProjectionCache()
+    ]);
     if (options.batchFrontend === true) {
       this._broadcastBatch(normalizedUpdates, reportTs, 'single');
       this._queueFrontendBroadcastBatch(normalizedUpdates, reportTs);
@@ -1154,21 +1537,24 @@ export class MetricsBroadcaster {
     );
     if (this.frontendBroadcastTimer !== null) return;
 
+    // Short batch window only while all-scope frontend subscribers are
+    // actively receiving; the timer is never armed when idle, so it does
+    // not block hibernation in the no-viewer case that drives quota.
     this.frontendBroadcastTimer = setTimeout(() => {
       this.frontendBroadcastTimer = null;
-      this._flushFrontendBroadcastBatch();
+      this._flushFrontendBroadcastBatch().catch(error => {
+        console.warn('[ws] Frontend broadcast flush failed:', error?.message || error);
+      });
     }, AGENT_WSS_FRONTEND_BATCH_WINDOW_MS);
   }
 
-  _flushFrontendBroadcastBatch() {
+  async _flushFrontendBroadcastBatch() {
     if (this.frontendBroadcastTimer !== null) {
       clearTimeout(this.frontendBroadcastTimer);
       this.frontendBroadcastTimer = null;
     }
     if (this.pendingFrontendBroadcasts.size === 0) {
       this.pendingFrontendBroadcastTs = 0;
-    this.hiddenServerIds = new Set();
-    this.hiddenLoadedAt = 0;
       return;
     }
 
@@ -1176,8 +1562,13 @@ export class MetricsBroadcaster {
     const ts = this.pendingFrontendBroadcastTs || Date.now();
     this.pendingFrontendBroadcasts = new Map();
     this.pendingFrontendBroadcastTs = 0;
-    this.hiddenServerIds = new Set();
-    this.hiddenLoadedAt = 0;
+    // v82 item 2: the hidden set must survive the flush. Clearing it here
+    // (the old code did, right before _broadcastBatch's filter) delivered
+    // hidden servers to every public all-scope subscriber in the batch.
+    await Promise.all([
+      this._refreshHiddenServerIds(),
+      this._refreshProjectionCache()
+    ]);
     this._broadcastBatch(updates, ts, 'all');
   }
 
@@ -1227,6 +1618,11 @@ export class MetricsBroadcaster {
     const attachedReportIntervalMs = Number(
       attachment?.wssReportIntervalMs ?? attachment?.reportIntervalMs
     );
+    // Attachment already carries the configured interval from auth/config
+    // push; only hit the DB when it is missing (legacy socket).
+    if (Number.isFinite(attachedReportIntervalMs) && attachedReportIntervalMs > 0) {
+      return attachedReportIntervalMs;
+    }
     if (attachment?.serverId) {
       try {
         const serverDetail = await this._getAgentServerDetail(attachment.serverId);
@@ -1318,6 +1714,27 @@ export class MetricsBroadcaster {
       return { persisted: false, nextD1WriteAfterMs: nextWriteTs - now };
     }
 
+    // Same-second history conflict (v82 item 19): history rows are keyed by
+    // (partition, second), so writing a sample whose second is not newer
+    // than the last persisted second would collide and be silently dropped
+    // by saveMetricsHistory. Keep its aggregate pending for the next write
+    // instead — distinct samples merge, they do not vanish.
+    const sampleSecond = Math.floor((Number(payload.timestamp) || now) / 1000);
+    const lastHistorySecond = Math.max(
+      Number(state.lastHistorySecond) || 0,
+      Number(attachment.lastHistorySecond) || 0
+    );
+    if (lastHistorySecond > 0 && sampleSecond <= lastHistorySecond) {
+      state.lastD1WriteTs = lastWriteTs;
+      state.lastHistorySecond = lastHistorySecond;
+      this.agentHistoryWrites.set(serverId, state);
+      return {
+        persisted: false,
+        deferredSameSecond: true,
+        nextD1WriteAfterMs: Math.max(1000, (lastHistorySecond + 1) * 1000 - now)
+      };
+    }
+
     state.flushing = true;
     const aggregateForWrite = state.pendingHistoryAggregate;
     delete state.pendingHistoryAggregate;
@@ -1357,10 +1774,12 @@ export class MetricsBroadcaster {
       }
       const persistedAt = Date.now();
       state.lastD1WriteTs = persistedAt;
+      state.lastHistorySecond = sampleSecond;
       const currentAttachment = ws.deserializeAttachment() || attachment;
       ws.serializeAttachment({
         ...currentAttachment,
-        lastD1WriteTs: persistedAt
+        lastD1WriteTs: persistedAt,
+        lastHistorySecond: sampleSecond
       });
       return {
         persisted: true,
@@ -1400,10 +1819,23 @@ export class MetricsBroadcaster {
     if (msg?.type === 'pong') return;
     {
       const nowMs = Date.now();
+      // Auth deadline / session expiry enforced on message as well as by
+      // alarm, so a socket that wakes the DO after its deadline is closed
+      // before any report processing (v82 items 1/13).
+      if (!attachment.authenticated) {
+        const deadline = Number(attachment.authDeadlineAt);
+        if (!Number.isFinite(deadline) || deadline <= 0 || nowMs >= deadline) {
+          this._closeWsWithError(ws, 'Authentication timeout', 401);
+          return;
+        }
+      } else if (this._isExpiredAttachment(attachment, nowMs)) {
+        this._closeExpiredSocket(ws);
+        return;
+      }
       const windowStart = Number(attachment.rateWindowStart) || 0;
       const count = nowMs - windowStart >= 60000 ? 1 : (Number(attachment.rateCount) || 0) + 1;
-      if (count > 240) {
-        this._closeWsWithError(ws, 'Rate limited', 429, {}, WS_TRY_AGAIN_LATER, 'Rate limited');
+      if (count > AGENT_MESSAGES_PER_MINUTE) {
+        this._closeWsRateLimited(ws, Math.max(1, Math.ceil((windowStart + 60000 - nowMs) / 1000)));
         return;
       }
       attachment = { ...attachment, rateWindowStart: nowMs - windowStart >= 60000 ? nowMs : windowStart, rateCount: count };
@@ -1411,9 +1843,9 @@ export class MetricsBroadcaster {
     }
 
     const scheduleCheckAfter = Number(attachment.wssScheduleCheckAfter);
-    if (Number.isFinite(scheduleCheckAfter) && Date.now() >= scheduleCheckAfter) {
+    if (!Number.isFinite(scheduleCheckAfter) || scheduleCheckAfter <= 0 || Date.now() >= scheduleCheckAfter) {
       const settings = await loadSiteSettings(this.env.DB);
-      const scheduleState = getWssReportScheduleState(settings);
+      const scheduleState = getStrictWssReportScheduleState(settings);
       if (!scheduleState.configured) {
         this._closeWsForDisabledAgentSchedule(ws);
         return;
@@ -1422,9 +1854,15 @@ export class MetricsBroadcaster {
         this._closeWsForInactiveAgentSchedule(ws);
         return;
       }
-      const nextHour = new Date();
-      nextHour.setUTCMinutes(60, 0, 0);
-      attachment = { ...attachment, wssScheduleCheckAfter: nextHour.getTime() };
+      // Recheck at least every 5 minutes (settings are cached 120s) so a
+      // mid-hour disable takes effect without waiting for the hour alarm.
+      attachment = {
+        ...attachment,
+        wssScheduleCheckAfter: Math.min(
+          this._nextUtcHourAlarmTime(),
+          Date.now() + AGENT_SCHEDULE_RECHECK_MS
+        )
+      };
       ws.serializeAttachment(attachment);
     }
 
@@ -1490,7 +1928,7 @@ export class MetricsBroadcaster {
       reportIntervalMs: context.reportIntervalMs
     });
 
-    const configAck = await this._buildAgentConfigAck(context);
+    const configAck = await this._buildAgentConfigAck(context, ws);
     const nextWssReportAfterMs = this._getAgentNextWssReportAfterMs(
       context.wssReportIntervalMs,
       context.reportIntervalMs,
@@ -1518,35 +1956,52 @@ export class MetricsBroadcaster {
       return new Response('Forbidden', { status: 403 });
     }
 
-    if (this._getAgentReportWebSockets().length >= MAX_AGENT_WS) {
-      return new Response(JSON.stringify({ error: 'rateLimited', code: 429 }), {
-        status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '60' }
-      });
+    const now = Date.now();
+    // Reap expired unauthenticated sockets opportunistically so they never
+    // consume admission slots (alarm is the backstop, not a timer).
+    this._sweepUnauthenticatedAgentSockets(now);
+    const clientIp = resolveClientIpFromRequest(request) ||
+      String(request.headers.get('X-CFSM-WS-Ip') || '').slice(0, 64);
+    const agentSockets = this._getAgentReportWebSockets();
+    const sameIp = agentSockets.filter(ws => {
+      const attachment = ws.deserializeAttachment() || {};
+      return (attachment.clientIp || '') === clientIp && clientIp !== '';
+    }).length;
+    if (agentSockets.length >= MAX_AGENT_WS || sameIp >= MAX_AGENT_WS_PER_IP) {
+      return this._rateLimitedResponse(60);
     }
+    const connectRetryAfter = this._checkConnectRate(
+      'agent', clientIp || 'unknown', AGENT_WS_CONNECTS_PER_IP_PER_MINUTE, now
+    );
+    if (connectRetryAfter > 0) return this._rateLimitedResponse(connectRetryAfter);
+
     const settings = await loadSiteSettings(this.env.DB, { forceRefresh: true });
-    const scheduleState = getWssReportScheduleState(settings);
+    const scheduleState = getStrictWssReportScheduleState(settings);
     if (!scheduleState.active) {
       return this._createAgentWssUnavailableResponse(scheduleState);
     }
 
     // @ts-ignore - Cloudflare Workers runtime provides WebSocketPair
-    const nextHour = new Date();
-    nextHour.setUTCMinutes(60, 0, 0);
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    const agentSocket = this._acceptStandardAgentWebSocket(server, {
+    const agentSocket = this._acceptAgentWebSocket(server, {
       kind: AGENT_REPORT_KIND,
       authenticated: false,
+      connectedAt: now,
+      authDeadlineAt: now + AGENT_AUTH_TIMEOUT_MS,
       serverId: '',
       historyPartitionId: 0,
       region: request.headers.get('cf-ipcountry') || '',
       agentVersion: normalizeAgentVersion(request.headers.get('X-Agent-Version')),
       // 握手请求头里的来源 IP 随连接保存：后续帧上报无法再拿到握手头，
-      // 探针公网 IP 为空时用它按地址族补位。
-      clientIp: resolveClientIpFromRequest(request),
+      // 探针公网 IP 为空时用它按地址族补位；同时用于 per-IP 并发上限。
+      clientIp,
       reportIntervalMs: AGENT_DEFAULT_HISTORY_WRITE_INTERVAL_MS,
       wssReportIntervalMs: DEFAULT_WSS_REPORT_INTERVAL * 1000,
-      wssScheduleCheckAfter: nextHour.getTime(),
+      wssScheduleCheckAfter: Math.min(
+        this._nextUtcHourAlarmTime(now),
+        now + AGENT_SCHEDULE_RECHECK_MS
+      ),
       lastD1WriteTs: 0,
       configSchema: normalizeConfigSchema(firstDefined(
         url.searchParams.get('config_schema'),
@@ -1563,9 +2018,10 @@ export class MetricsBroadcaster {
     this._sendWsJson(agentSocket, {
       type: 'hello',
       ts: Date.now(),
-      protocol: 'update'
+      protocol: 'update',
+      authTimeoutMs: AGENT_AUTH_TIMEOUT_MS
     });
-    await this._scheduleAgentWssHourAlarm();
+    await this._scheduleNextAlarm();
 
     const responseHeaders = new Headers();
     if (origin && allowedOrigins.length > 0) {
@@ -1640,16 +2096,25 @@ export class MetricsBroadcaster {
       }
       const canViewPrivate = request.headers.get('X-CFSM-WS-Private') === '1';
       const wsIp = String(request.headers.get('X-CFSM-WS-Ip') || 'unknown').slice(0, 64);
-      const frontendSockets = this._getFrontendWebSockets();
+      const now = Date.now();
+      const frontendSockets = this._getFrontendWebSockets()
+        .filter(ws => !this._isExpiredAttachment(ws.deserializeAttachment() || {}, now));
       if (frontendSockets.length >= MAX_FRONTEND_WS ||
           frontendSockets.filter(ws => (ws.deserializeAttachment() || {}).ip === wsIp).length >= MAX_FRONTEND_WS_PER_IP) {
-        return new Response(JSON.stringify({ error: 'rateLimited', code: 429 }), {
-          status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '60' }
-        });
+        return this._rateLimitedResponse(60);
       }
+      const connectRetryAfter = this._checkConnectRate(
+        'frontend', wsIp, FRONTEND_WS_CONNECTS_PER_IP_PER_MINUTE, now
+      );
+      if (connectRetryAfter > 0) return this._rateLimitedResponse(connectRetryAfter);
+      // Prime hidden/projection state before this socket can receive any
+      // broadcast; a cold DO must not deliver with an empty hidden set.
+      await Promise.all([
+        this._refreshHiddenServerIds(),
+        this._refreshProjectionCache()
+      ]);
       if (!canViewPrivate && scope !== 'all') {
-        await this._refreshHiddenServerIds();
-        if (this.hiddenServerIds.has(scope)) {
+        if (this.hiddenLoadedAt === 0 || this.hiddenServerIds.has(scope)) {
           return new Response('Not Found', { status: 404 });
         }
       }
@@ -1659,20 +2124,49 @@ export class MetricsBroadcaster {
       const [client, server] = Object.values(pair);
 
       // 使用 DO WebSocket Hibernation API 接管连接
-      this.state.acceptWebSocket(server);
+      this.state.acceptWebSocket(server, [FRONTEND_KIND]);
 
+      const authKind = ['jwt', 'app', 'public'].includes(request.headers.get('X-CFSM-WS-Auth-Kind'))
+        ? request.headers.get('X-CFSM-WS-Auth-Kind')
+        : (canViewPrivate ? '' : 'public');
+      const expiresAt = now + (canViewPrivate
+        ? FRONTEND_PRIVATE_SESSION_MS
+        : FRONTEND_PUBLIC_SESSION_MS);
       // 将订阅 scope 和空 serverIds 附加到 WebSocket（休眠后仍保留）
-      server.serializeAttachment({ scope, serverIds: [], canViewPrivate, ip: wsIp, connectedAt: Date.now() });
+      server.serializeAttachment({
+        kind: FRONTEND_KIND,
+        scope,
+        serverIds: [],
+        canViewPrivate,
+        authKind,
+        authEpoch: String(request.headers.get('X-CFSM-WS-Auth-Epoch') || '').slice(0, 64),
+        show: parseShowFlagsHeader(request.headers.get('X-CFSM-WS-Show')) ||
+          (this.projectionCache
+            ? {
+                showPrice: this.projectionCache.showPrice,
+                showExpire: this.projectionCache.showExpire,
+                showTf: this.projectionCache.showTf,
+                showThreeNet: this.projectionCache.showThreeNet
+              }
+            : { ...SHOW_ALL_HIDDEN }),
+        showUpdatedAt: now,
+        ip: wsIp,
+        connectedAt: now,
+        expiresAt,
+        lastAuthCheckAt: now
+      });
 
       // 立即发送 hello 让客户端确认连接成功
       try {
         server.send(JSON.stringify({
           type: 'hello',
           ts: Date.now(),
-          subscribed: scope
+          subscribed: scope,
+          sessionExpiresAt: expiresAt
         }));
       } catch (_) {
       }
+      await this._scheduleNextAlarm();
 
       const responseHeaders = new Headers();
       if (origin && allowedOrigins.length > 0) {
@@ -1722,14 +2216,19 @@ export class MetricsBroadcaster {
           headers: { 'Content-Type': 'application/json' }
         });
       }
+      const cleanPayload = sanitizeBroadcastMetrics(payload);
       if (this._shouldCacheResourceAlertSamples(reportTs)) {
         await this._ensureResourceAlertSnapshotLoaded();
         await this._cacheResourceAlertSamples([{
           serverId,
-          samples: [{ ts: reportTs, data: payload }]
+          samples: [{ ts: reportTs, data: cleanPayload }]
         }], reportTs);
       }
-      this._broadcast(serverId, payload);
+      await Promise.all([
+        this._refreshHiddenServerIds(),
+        this._refreshProjectionCache()
+      ]);
+      this._broadcast(serverId, cleanPayload);
       return new Response(JSON.stringify({ ok: true, subscribers }), {
         headers: { 'Content-Type': 'application/json' }
       });
@@ -1813,7 +2312,17 @@ export class MetricsBroadcaster {
         });
       }
 
-      const updates = this._getLatestReportUpdates(normalizedServerIds.ids);
+      // Fail closed: hidden servers / show-gated groups are only returned
+      // when the Worker explicitly asserts an authenticated admin/app
+      // caller. Dashboard must pass canViewPrivate (integration note).
+      const canViewPrivate = body?.canViewPrivate === true;
+      if (!canViewPrivate) {
+        await Promise.all([
+          this._refreshHiddenServerIds(),
+          this._refreshProjectionCache()
+        ]);
+      }
+      const updates = this._getLatestReportUpdates(normalizedServerIds.ids, canViewPrivate);
       const payload = { updates };
 
       return new Response(JSON.stringify(payload), {
@@ -1860,8 +2369,8 @@ export class MetricsBroadcaster {
     // ── 3) 健康检查 ────────────────────────────────────
     if (method === 'GET' && (path === '/health' || path.endsWith('/health'))) {
       const subscribers = this._getFrontendSubscriberCount();
-      const agentSockets = this.standardAgentWebSocketCount;
-      const sockets = this.state.getWebSockets().length + agentSockets;
+      const agentSockets = this._getAgentReportWebSockets().length;
+      const sockets = this.state.getWebSockets().length;
       return new Response(JSON.stringify({ ok: true, subscribers, sockets, agentSockets }), {
         headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
       });
@@ -1911,17 +2420,32 @@ export class MetricsBroadcaster {
     }
   }
 
-  _getLatestReportUpdates(serverIds) {
+  _getLatestReportUpdates(serverIds, canViewPrivate = false) {
     const now = Date.now();
     this._pruneLatestReportUpdates(now);
     const updates = [];
+    // Unknown hidden state (refresh never succeeded) fails closed for
+    // public callers: returning nothing beats leaking a hidden server.
+    if (!canViewPrivate && this.hiddenLoadedAt === 0) return updates;
+    const show = this.projectionCache || SHOW_ALL_HIDDEN;
     for (const serverId of serverIds) {
+      if (!canViewPrivate && this.hiddenServerIds.has(String(serverId))) continue;
       const update = this.latestReportUpdates.get(serverId);
       if (update) {
-        updates.push(maskPublicIpUpdate({
+        const masked = maskPublicIpUpdate({
           ...update,
+          samples: update.samples.map(sample => {
+            if (!sample || typeof sample !== 'object') return sample;
+            for (const field of ['data', 'payload', 'metrics']) {
+              if (sample[field] && typeof sample[field] === 'object' && !Array.isArray(sample[field])) {
+                return { ...sample, data: sanitizeBroadcastMetrics(sample[field]) };
+              }
+            }
+            return sample;
+          }),
           reportAgeMs: Math.max(0, now - update.reportTs)
-        }));
+        });
+        updates.push(canViewPrivate ? masked : projectPublicUpdate(masked, show));
       }
     }
     return updates;
@@ -2201,11 +2725,9 @@ export class MetricsBroadcaster {
         const data = sample.data || sample.payload || sample.metrics;
         if (!data || typeof data !== 'object') return null;
         const ts = Number(sample.ts || sample.timestamp || data.last_updated || now) || now;
-        const clean = { ...data };
-        for (const k of Object.keys(clean)) {
-          if (/secret|password|token/i.test(k)) delete clean[k];
-        }
-        return { ts, data: clean };
+        // Whitelist, not blacklist: unknown/secret-bearing keys never enter
+        // the broadcast or latest-replay cache (v82 item 19).
+        return { ts, data: sanitizeBroadcastMetrics(data) };
       }).filter(Boolean);
 
       if (samples.length === 0) return null;
@@ -2216,33 +2738,54 @@ export class MetricsBroadcaster {
 
   async _refreshHiddenServerIds(force = false) {
     const now = Date.now();
-    if (!force && now - this.hiddenLoadedAt < 60000) return this.hiddenServerIds;
+    if (!force && this.hiddenLoadedAt > 0 && now - this.hiddenLoadedAt < HIDDEN_REFRESH_INTERVAL_MS) {
+      return this.hiddenServerIds;
+    }
     try {
       const { results } = await this.env.DB.prepare(
         "SELECT id FROM servers WHERE is_hidden = 1 OR is_hidden = '1'"
       ).all();
       this.hiddenServerIds = new Set((results || []).map(r => String(r.id)));
       this.hiddenLoadedAt = now;
-    } catch (_) { /* keep last known set; subscribe-time checks still apply */ }
+    } catch (_) {
+      // Keep the last known set. If it was never loaded, hiddenLoadedAt
+      // stays 0 and public delivery fails closed until a refresh succeeds.
+    }
     return this.hiddenServerIds;
   }
 
   _broadcastBatch(updates, ts = Date.now(), targetScope = null) {
-    if (Date.now() - this.hiddenLoadedAt >= 60000) {
+    const websockets = this._getFrontendWebSockets();
+    if (websockets.length === 0) return;
+    const now = Date.now();
+    const hiddenKnown = this.hiddenLoadedAt > 0;
+    if (!hiddenKnown || now - this.hiddenLoadedAt >= HIDDEN_REFRESH_INTERVAL_MS) {
+      // Async callers refresh before broadcasting; this is only a backstop
+      // for direct/sync callers. Public delivery below still fails closed
+      // while the hidden set is unknown.
       this._refreshHiddenServerIds().catch(() => {});
     }
-    const websockets = this._getFrontendWebSockets();
 
     for (const ws of websockets) {
       const attachment = ws.deserializeAttachment();
       if (!attachment) continue;
+      if (this._isExpiredAttachment(attachment, now)) {
+        this._closeExpiredSocket(ws);
+        continue;
+      }
       if (targetScope === 'all' && attachment.scope !== 'all') continue;
       if (targetScope === 'single' && attachment.scope === 'all') continue;
 
+      const canViewPrivate = attachment.canViewPrivate === true;
       const scopedUpdates = updates
         .filter(item => this._shouldDeliver(attachment.scope, item.serverId, attachment.serverIds))
-        .filter(item => attachment.canViewPrivate || !this.hiddenServerIds.has(String(item.serverId)))
-        .map(maskPublicIpUpdate);
+        // Hidden servers: authenticated admin/app sockets only. Unknown
+        // hidden state delivers nothing to public subscribers (item 2).
+        .filter(item => canViewPrivate || (hiddenKnown && !this.hiddenServerIds.has(String(item.serverId))))
+        .map(maskPublicIpUpdate)
+        .map(update => canViewPrivate
+          ? update
+          : projectPublicUpdate(update, this._publicShowFlags(attachment)));
       if (scopedUpdates.length === 0) continue;
 
       const message = JSON.stringify({
@@ -2262,7 +2805,7 @@ export class MetricsBroadcaster {
   async webSocketMessage(ws, message) {
     const attachment = ws.deserializeAttachment() || {};
     if (attachment.kind === AGENT_REPORT_KIND) {
-      // 与标准 WebSocket 路径保持一致：未捕获异常会直接抛给 DO runtime，可能重置整个对象。
+      // 未捕获异常会直接抛给 DO runtime，可能重置整个对象。
       try {
         await this._handleAgentReportMessage(ws, message, attachment);
       } catch (error) {
@@ -2276,64 +2819,134 @@ export class MetricsBroadcaster {
       this._closeInvalidSubscription(ws);
       return;
     }
+    let msg = null;
     try {
-      const msg = JSON.parse(message || '{}');
-      if (msg && msg.type === 'subscribe') {
-        const current = ws.deserializeAttachment() || {};
-        const rawScope = this._getSubscribeScope(msg, current);
-        if (rawScope === null) {
-          this._closeInvalidSubscription(ws);
-          return;
-        }
+      msg = JSON.parse(this._decodeWsMessage(message) || '{}');
+    } catch (_) {
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'pong') return;
 
-        const scope = rawScope.trim().toLowerCase();
-        if (!this._isValidScope(scope)) {
-          this._closeInvalidSubscription(ws);
-          return;
-        }
+    const nowMs = Date.now();
+    let current = ws.deserializeAttachment() || {};
+    if (this._isExpiredAttachment(current, nowMs)) {
+      this._closeExpiredSocket(ws);
+      return;
+    }
 
-        const normalizedServerIds = this._normalizeServerIds(msg.ids);
-        if (!normalizedServerIds.ok) {
-          this._closeInvalidSubscription(ws);
-          return;
-        }
+    // Per-socket message + subscribe rate limits (v82 items 9/13), counted
+    // in the attachment so they survive hibernation.
+    const msgWindowStart = Number(current.msgWindowStart) || 0;
+    const msgCount = nowMs - msgWindowStart >= 60000 ? 1 : (Number(current.msgCount) || 0) + 1;
+    current = {
+      ...current,
+      msgWindowStart: nowMs - msgWindowStart >= 60000 ? nowMs : msgWindowStart,
+      msgCount
+    };
+    if (msgCount > FRONTEND_MESSAGES_PER_MINUTE) {
+      this._closeWsRateLimited(ws, Math.max(1, Math.ceil((msgWindowStart + 60000 - nowMs) / 1000)));
+      return;
+    }
 
-        const nowMs = Date.now();
-        if (current.lastSubscribeAt && nowMs - current.lastSubscribeAt < 250) return;
-        let serverIds = normalizedServerIds.ids;
-        if (!current.canViewPrivate) {
-          await this._refreshHiddenServerIds();
-          if (scope !== 'all' && this.hiddenServerIds.has(scope)) {
-            this._closeInvalidSubscription(ws);
-            return;
-          }
-          serverIds = serverIds.filter(id => !this.hiddenServerIds.has(id));
-        }
-        ws.serializeAttachment({ ...current, scope, serverIds, lastSubscribeAt: nowMs });
-        try {
-          ws.send(JSON.stringify({
-            type: 'subscribed',
-            ts: Date.now(),
-            subscribed: scope,
-            count: serverIds.length
-          }));
-        } catch (_) {}
-        try {
-          await this._hintAgentRealtimeIntervals({
-            frontendActive: true,
-            resourceAlertActive: this._shouldCacheResourceAlertSamples(),
-            realtimeActive: true
-          });
-        } catch (e) {
-          console.warn('[ws] Failed to hint agent realtime interval:', e?.message || e);
-        }
+    if (msg.type !== 'subscribe') {
+      this._serializeAttachmentSafe(ws, current);
+      // Periodic revalidation piggybacks on any client message.
+      await this._revalidateFrontendSocket(ws, current);
+      return;
+    }
+
+    const rawScope = this._getSubscribeScope(msg, current);
+    if (rawScope === null) {
+      this._closeInvalidSubscription(ws);
+      return;
+    }
+    const scope = rawScope.trim().toLowerCase();
+    if (!this._isValidScope(scope)) {
+      this._closeInvalidSubscription(ws);
+      return;
+    }
+    const normalizedServerIds = this._normalizeServerIds(msg.ids);
+    if (!normalizedServerIds.ok) {
+      this._closeInvalidSubscription(ws);
+      return;
+    }
+
+    const subWindowStart = Number(current.subscribeWindowStart) || 0;
+    const subscribeCount = nowMs - subWindowStart >= 60000
+      ? 1
+      : (Number(current.subscribeCount) || 0) + 1;
+    if (subscribeCount > FRONTEND_SUBSCRIBES_PER_MINUTE) {
+      this._closeWsRateLimited(ws, Math.max(1, Math.ceil((subWindowStart + 60000 - nowMs) / 1000)));
+      return;
+    }
+    if (current.lastSubscribeAt && nowMs - current.lastSubscribeAt < FRONTEND_SUBSCRIBE_MIN_INTERVAL_MS) {
+      // Too-fast resubscribe: ignore (existing behaviour) but still record
+      // the attempt against the rate window.
+      this._serializeAttachmentSafe(ws, {
+        ...current,
+        subscribeWindowStart: nowMs - subWindowStart >= 60000 ? nowMs : subWindowStart,
+        subscribeCount
+      });
+      return;
+    }
+
+    // Subscribe is the natural re-auth point: verify epoch/expiry before
+    // granting the new scope (force when private or check is stale).
+    const revalidated = await this._revalidateFrontendSocket(ws, current, {
+      force: current.canViewPrivate === true
+    });
+    if (!revalidated) return;
+    current = revalidated;
+
+    let serverIds = normalizedServerIds.ids;
+    if (!current.canViewPrivate) {
+      await this._refreshHiddenServerIds();
+      if (this.hiddenLoadedAt === 0) {
+        // Cannot prove the scope/ids are public: fail closed.
+        this._closeInvalidSubscription(ws);
         return;
       }
-      if (msg && msg.type === 'pong') return;
+      if (scope !== 'all' && this.hiddenServerIds.has(scope)) {
+        this._closeInvalidSubscription(ws);
+        return;
+      }
+      serverIds = serverIds.filter(id => !this.hiddenServerIds.has(id));
+    }
+    const nextAttachment = {
+      ...current,
+      scope,
+      serverIds,
+      lastSubscribeAt: nowMs,
+      subscribeWindowStart: nowMs - subWindowStart >= 60000 ? nowMs : subWindowStart,
+      subscribeCount
+    };
+    if (!this._serializeAttachmentSafe(ws, nextAttachment)) {
+      this._closeInvalidSubscription(ws);
+      return;
+    }
+    try {
+      ws.send(JSON.stringify({
+        type: 'subscribed',
+        ts: Date.now(),
+        subscribed: scope,
+        count: serverIds.length
+      }));
     } catch (_) {}
+    try {
+      await this._hintAgentRealtimeIntervals({
+        frontendActive: true,
+        resourceAlertActive: this._shouldCacheResourceAlertSamples(),
+        realtimeActive: true
+      });
+    } catch (e) {
+      console.warn('[ws] Failed to hint agent realtime interval:', e?.message || e);
+    }
   }
 
-  // WebSocket 关闭 — DO 自动清理，无需手动移除
+  // WebSocket 关闭 — hibernation runtime 自动清理，无需手动移除。
+  // 不在此重排 alarm：既有 alarm 到期清扫时会按剩余 socket 重算，
+  // 避免每次断开都多一次 storage 写。
   webSocketClose(ws, code, reason) {}
 
   // WebSocket 错误 — DO 自动处理

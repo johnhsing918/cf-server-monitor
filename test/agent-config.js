@@ -157,16 +157,18 @@ clearSiteSettingsCache();
   };
   const emptySettingsDb = createEmptySettingsDb();
   const defaultSettings = await loadSiteSettings(emptySettingsDb, { forceRefresh: true });
-  assert.equal(defaultSettings.show_three_net_details, 'true');
-  assert.equal(defaultSettings.wss_report_enabled, 'true');
+  // v82: missing settings fail closed (private, WSS off, show_* off)
+  // instead of inheriting permissive defaults.
+  assert.equal(defaultSettings.is_public, 'false');
+  assert.equal(defaultSettings.show_three_net_details, 'false');
+  assert.equal(defaultSettings.wss_report_enabled, 'false');
   assert.deepEqual(defaultSettings.wss_report_hours, Array.from({ length: 24 }, (_, hour) => hour));
-  assert.equal(isWssReportEnabled(defaultSettings, new Date('2026-08-20T10:00:00Z')), true);
+  assert.equal(isWssReportEnabled(defaultSettings, new Date('2026-08-20T10:00:00Z')), false);
 
   clearSiteSettingsCache();
+  // Atomic partial save returns only the patch, not a full defaults merge.
   const initializedSiteOptions = await saveSiteOptions(createEmptySettingsDb(), { servers_optimized: 'true' });
-  assert.equal(initializedSiteOptions.show_three_net_details, 'true');
-  assert.equal(initializedSiteOptions.wss_report_enabled, 'true');
-  assert.deepEqual(initializedSiteOptions.wss_report_hours, Array.from({ length: 24 }, (_, hour) => hour));
+  assert.deepEqual(initializedSiteOptions, { servers_optimized: 'true' });
 }
 assert.equal(isWssReportEnabled(
   { wss_report_enabled: 'true', wss_report_hours: [8, 9] },

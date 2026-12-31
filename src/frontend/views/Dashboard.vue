@@ -113,6 +113,10 @@
       </div>
     </div>
 
+    <div v-if="dataStale" class="koala-stale-banner" role="status">
+      ⚠ {{ trans.staleData }}<span v-if="staleAgeSeconds !== null"> · {{ staleAgeSeconds }}{{ trans.staleAgeSuffix }}</span>
+    </div>
+
     <div class="global-stats" :class="{ 'mikus-global-stats': isMikusTheme }">
       <div v-if="isMikusTheme" class="mikus-stats-mascot" aria-hidden="true">
         <img class="mikus-stats-mascot-img" :src="mikusAsset('QWQ.webp')" alt="">
@@ -370,6 +374,22 @@ const sitesRemaining = ref(0)
 const hasCorsError = ref(null)
 const showLiveTimeoutModal = ref(false)
 const now = ref(Date.now())
+// Stale-on-error honesty (v82 item 8): a failed refresh keeps the
+// last good servers and says how old they are, instead of wiping
+// the list or pretending the timestamp is fresh.
+const lastSuccessAt = ref(0)
+const dataStale = ref(false)
+const staleAgeSeconds = computed(() => lastSuccessAt.value
+  ? Math.max(0, Math.round((now.value - lastSuccessAt.value) / 1000))
+  : null)
+const markRefreshResult = (successfulSites) => {
+  if (successfulSites > 0) {
+    lastSuccessAt.value = Date.now()
+    dataStale.value = false
+  } else {
+    dataStale.value = true
+  }
+}
 const router = useRouter()
 
 const trans = useTranslation()
@@ -695,6 +715,8 @@ const queueLiveSamples = (serverId, samples, reportTs, { replayCachedReport = fa
 }
 
 const queueLiveMessage = (msg, { replayCachedReport = false } = {}) => {
+  // A live (non-replay) WS batch is fresh data; replayed cache is not.
+  if (!replayCachedReport && msg && msg.type === 'batchUpdate') markRefreshResult(1)
   if (!msg || msg.type !== 'batchUpdate') return
 
   const messageReportTs = normalizeMetricTimestamp(msg.ts, Date.now())
@@ -866,6 +888,7 @@ const refreshData = async () => {
 
     try {
       const data = await fetchServersAllWithProgress((data) => {
+        if (!data.successfulSites) return
         const rawServers = Array.isArray(data.servers)
           ? data.servers
           : Object.entries(data.latestMetricsMap || {}).map(([id, metrics]) => ({ id, ...metrics }))
@@ -898,8 +921,10 @@ const refreshData = async () => {
         drawMarkers()
         sitesRemaining.value = Math.max(0, sitesRemaining.value - 1)
       })
-      replayLatestReportUpdates(data)
+      markRefreshResult(data.successfulSites)
+      if (data.successfulSites) replayLatestReportUpdates(data)
     } catch (e) {
+      markRefreshResult(0)
       console.log('[INFO] Multi-site refresh error:', e)
     }
 
@@ -910,7 +935,9 @@ const refreshData = async () => {
   // Single-site fallback
   try {
     const data = await fetchServersAll()
-    if (!data) return
+    if (!data) { markRefreshResult(0); isLoading.value = false; return }
+    markRefreshResult(data.successfulSites)
+    if (!data.successfulSites) { isLoading.value = false; return }
 
     const rawServers = Array.isArray(data.servers)
       ? data.servers
@@ -943,6 +970,7 @@ const refreshData = async () => {
     drawMarkers()
     isLoading.value = false
   } catch (e) {
+    markRefreshResult(0)
     console.log('[INFO] Full refresh pending...', e)
     isLoading.value = false
   }

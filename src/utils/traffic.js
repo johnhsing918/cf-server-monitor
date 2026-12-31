@@ -46,3 +46,72 @@ export function getTrafficUsageBytes(rxMonthly, txMonthly, calcType) {
     default: return rx + tx; // total
   }
 }
+
+// ---------- Monthly traffic reconciliation (#22) ----------
+// The agent reports net_rx_monthly/net_tx_monthly from its own baseline,
+// which resets on the server's reset_day in the agent's local timezone.
+// The Worker cannot observe that boundary exactly (phase unknown), so this
+// reconciles conservatively and never invents usage:
+// - period key = most recent reset_day date (UTC) on/before today;
+// - when the period rolls but the agent has not reset yet (reported still
+//   near last period's total), the reported value becomes the baseline and
+//   usage counts only growth above it until the agent's own reset drops
+//   the counter, at which point the baseline clears;
+// - a mid-period drop (reinstall/correction) re-baselines to the reported
+//   value instead of going negative or double-counting.
+// Pending live verification at a real month boundary (agent timezone phase
+// vs UTC period key) before treating reconciled figures as billing truth.
+export function billingPeriodKey(resetDay, now = Date.now()) {
+  const day = Math.min(31, Math.max(1, Math.trunc(Number(resetDay)) || 1));
+  const d = new Date(now);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  const clampDay = (yy, mm) => Math.min(day, new Date(Date.UTC(yy, mm + 1, 0)).getUTCDate());
+  let start = Date.UTC(y, m, clampDay(y, m));
+  if (d.getTime() < start) {
+    start = Date.UTC(y, m - 1, clampDay(y, m - 1));
+  }
+  return new Date(start).toISOString().slice(0, 10);
+}
+
+export function reconcileMonthlyUsage({ reportedRx, reportedTx, previous = null, resetDay = 1, now = Date.now() } = {}) {
+  const sane = v => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(n, Number.MAX_SAFE_INTEGER) : 0;
+  };
+  const rx = sane(reportedRx);
+  const tx = sane(reportedTx);
+  const period = billingPeriodKey(resetDay, now);
+  const prev = previous && typeof previous === 'object' ? previous : null;
+  let baseRx = sane(prev?.baseRx);
+  let baseTx = sane(prev?.baseTx);
+  let resetDetected = false;
+
+  if (!prev || prev.period !== period) {
+    // New period: if the agent already reset, reported is small and is the
+    // usage; if it has not, baseline at the reported total so last
+    // period's usage is not re-counted. Heuristic boundary: reported
+    // below half of last period's final reported value counts as reset.
+    const prevRx = sane(prev?.rx);
+    const prevTx = sane(prev?.tx);
+    baseRx = prev && rx >= prevRx * 0.5 && prevRx > 0 ? rx : 0;
+    baseTx = prev && tx >= prevTx * 0.5 && prevTx > 0 ? tx : 0;
+    resetDetected = Boolean(prev);
+  } else {
+    // Agent reset caught up: counter fell below the baseline.
+    if (baseRx > 0 && rx < baseRx * 0.5) { baseRx = 0; resetDetected = true; }
+    if (baseTx > 0 && tx < baseTx * 0.5) { baseTx = 0; resetDetected = true; }
+  }
+
+  return {
+    period,
+    rx: Math.max(0, rx - baseRx),
+    tx: Math.max(0, tx - baseTx),
+    baseRx,
+    baseTx,
+    reportedRx: rx,
+    reportedTx: tx,
+    resetDetected,
+    source: baseRx > 0 || baseTx > 0 ? 'reconciled' : 'agent'
+  };
+}

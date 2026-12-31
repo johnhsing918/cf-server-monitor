@@ -10,6 +10,12 @@
 
 import { clearAppearanceSettingsCache, clearSiteSettingsCache, debug } from './settings.js';
 import { SERVER_DETAIL_CACHE_MAX_ENTRIES, METRICS_HISTORY_CACHE_MAX_ENTRIES } from './config.js';
+import { clearLatestReportUpdate } from './latestReportCache.js';
+
+// Stale-fallback age cap (#17): cached server data may paper over a D1
+// blip, but never indefinitely -- a deleted/hidden server must not keep
+// being served from an ancient cache entry.
+const STALE_FALLBACK_MAX_MS = 10 * 60 * 1000;
 
 const SERVERS_LIST_TTL = 120 * 1000;
 let serversListCache = null;
@@ -70,13 +76,33 @@ export async function getAllServers(db, includeHidden = true) {
     return filterServersByHidden(results, includeHidden);
   } catch (e) {
     debug('获取服务器列表失败:', e);
-    return filterServersByHidden(serversListCache?.data, includeHidden);
+    if (serversListCache && now - serversListCache.time < STALE_FALLBACK_MAX_MS) {
+      return filterServersByHidden(serversListCache.data, includeHidden);
+    }
+    throw e;
   }
 }
 
 export function clearServersListCache() {
   serversListCache = null;
   serverDetailCache.clear();
+}
+
+// Delete/hide/recreate invalidation (#17): every cache that could still
+// serve the server -- list, detail, latest metrics, history, realtime
+// replay -- is dropped together.
+export function clearServerCaches(id) {
+  clearServersListCache();
+  clearLatestMetricsCache();
+  if (id) {
+    const prefix = `${id}:`;
+    for (const key of metricsHistoryCache.keys()) {
+      if (key.startsWith(prefix)) metricsHistoryCache.delete(key);
+    }
+    clearLatestReportUpdate(id);
+  } else {
+    metricsHistoryCache.clear();
+  }
 }
 
 export function clearServerDetailCache() {
@@ -119,7 +145,7 @@ export async function getServerDetail(db, id, includeHidden = false) {
     server = await db.prepare('SELECT * FROM servers WHERE id = ?').bind(id).first();
   } catch (e) {
     // 与 getAllServers 一致：D1 异常时回退上一次已知结果，不把基础设施抖动放大成业务失败。
-    if (!cached) throw e;
+    if (!cached || now - cached.time >= STALE_FALLBACK_MAX_MS) throw e;
     debug('服务器详情查询失败，回退缓存值:', e);
     server = cached.data;
     degraded = true;

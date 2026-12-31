@@ -5,6 +5,7 @@ import { Miniflare } from 'miniflare';
 import { handleAdminAPI, EXPORTABLE_SERVER_FIELDS } from '../src/handlers/admin.js';
 import { parseServerBackup } from '../src/frontend/utils/backup.js';
 import { generateToken } from '../src/middleware/auth.js';
+import { hashPassword } from '../src/utils/common.js';
 import {
   clearSiteSettingsCache,
   clearAppearanceSettingsCache,
@@ -82,7 +83,8 @@ after(async () => {
 });
 
 const JWT_SECRET = 'x'.repeat(32);
-const SYS = { password: 'hashed-password', jwt_secret: JWT_SECRET };
+const ADMIN_PASSWORD = 'correct-admin-password';
+const SYS = { username: 'admin', password: await hashPassword(ADMIN_PASSWORD), jwt_secret: JWT_SECRET };
 
 function createRequest(token, body) {
   return new Request('https://example.com/admin', {
@@ -125,7 +127,8 @@ test('环境相关字段不在导入导出白名单内', () => {
     'notification_webhook_url', 'notification_webhook_headers', 'notification_webhook_body',
     'cloudflare_account_id', 'cloudflare_token',
     'ua', 'app_password', 'custom_head', 'custom_script',
-    'resource_alert_rules', 'csp_static', 'csp_api', 'servers_optimized'
+    'resource_alert_rules', 'csp_static', 'csp_api', 'servers_optimized',
+    'legacy_agent_secret_enabled', 'notify_role', 'theme_sri'
   ]) {
     assert.ok(SETTINGS_EXCLUDED_FIELDS.includes(field), `${field} 应被排除`);
     assert.equal(IMPORTABLE_SITE_FIELDS.includes(field), false, `${field} 不应出现在站点白名单`);
@@ -464,7 +467,8 @@ const RICH_SERVER = {
   node_3: 'n3.example.com',
   node_4: 'n4.example.com',
   rx_correction: 1.5,
-  tx_correction: -2,
+  // v82: traffic corrections are non-negative GB offsets.
+  tx_correction: 2,
   offline_notify_disabled: '1',
   is_hidden: '0',
   sort_order: 0,
@@ -509,7 +513,7 @@ test('导出 → 导入 → 再导出：设置与服务器保持一致', async (
   const env = { API_SECRET: 'secret', DB: target };
   const token = await generateToken(env, SYS);
   const importedRes = await handleAdminAPI(
-    createRequest(token, { action: 'import_servers', servers, settings }),
+    createRequest(token, { action: 'import_servers', servers, settings, current_password: ADMIN_PASSWORD }),
     env,
     SYS,
     null,

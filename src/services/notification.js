@@ -22,7 +22,8 @@ import {
   getTrafficUsageBytes,
   normalizePct,
   normalizePctOrNull,
-  normalizeTrafficLimitGb
+  normalizeTrafficLimitGb,
+  billingPeriodKey
 } from '../utils/traffic.js';
 import { detectBillingCycle, isEnabledFlag, normalizeBillingCycle, renewExpireDateIfNeeded } from '../utils/serverBilling.js';
 import {
@@ -840,7 +841,11 @@ function parseTrafficAlertState(raw) {
   try {
     const o = JSON.parse(raw);
     if (o && Number.isFinite(o.u) && o.u > 0) {
-      return { u: Math.round(o.u), th: normalizePct(o.th), lim: normalizeTrafficLimitGb(o.lim) };
+      return {
+        u: Math.round(o.u), th: normalizePct(o.th),
+        lim: normalizeTrafficLimitGb(o.lim),
+        period: typeof o.period === 'string' ? o.period : ''
+      };
     }
   } catch (_) {}
   return null;
@@ -873,9 +878,13 @@ export async function evaluateTrafficAlert(env, server, metrics, hooks = {}) {
     const oldStr = server[TRAFFIC_ALERT_STATE_KEY] == null ? '' : String(server[TRAFFIC_ALERT_STATE_KEY]);
     const state = parseTrafficAlertState(server[TRAFFIC_ALERT_STATE_KEY]);
 
+    const period = billingPeriodKey(server.reset_day);
     if (state) {
+      // ⓪ 账期已滚动（reset_day 边界）→ 清除上期告警状态，即使 agent
+      // 尚未重置计数（边界相位差）也不会把上期用量误判为本期已告警。
       // ① 回落=新账期/重装/大校正 → 持久清零（不可只在内存即时重算）
-      if (used < state.u * TRAFFIC_ALERT_RESET_FACTOR) {
+      if ((state.period && state.period !== period) ||
+          used < state.u * TRAFFIC_ALERT_RESET_FACTOR) {
         const { meta } = await env.DB.prepare(
           `UPDATE servers SET traffic_alert_state = NULL WHERE id = ? AND COALESCE(traffic_alert_state,'') = ?`
         ).bind(server.id, oldStr).run();
@@ -891,7 +900,7 @@ export async function evaluateTrafficAlert(env, server, metrics, hooks = {}) {
 
     // Claim-first (CAS) so concurrent reports cannot double-send; rolled
     // back below if the send fails so the next report retries.
-    const newStr = JSON.stringify({ u: used, th: effectivePct, lim: limit });
+    const newStr = JSON.stringify({ u: used, th: effectivePct, lim: limit, period });
     const claim = await env.DB.prepare(
       `UPDATE servers SET traffic_alert_state = ? WHERE id = ? AND COALESCE(traffic_alert_state,'') = ?`
     ).bind(newStr, server.id, oldStr).run();

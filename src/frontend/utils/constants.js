@@ -2,7 +2,7 @@ export const DEFAULT_SITE_TITLE = 'Cloudflare Server Monitor'
 export const FRONTEND_WS_TIMEOUT_MINUTES_MAX = 1440
 
 export const TIME = {
-  ONLINE_THRESHOLD_MS: 300000,
+  ONLINE_THRESHOLD_MS: 180000, // v82: unified with koala.js (180s, report_timestamp first)
   RECONNECT_INITIAL_DELAY_MS: 1000,
   RECONNECT_MAX_DELAY_MS: 30000,
   MAX_RECONNECT_ATTEMPTS: 10
@@ -35,7 +35,8 @@ export const STORAGE = {
   THEME_PREFERENCE: 'theme_preference',
   LANGUAGE_PREFERENCE: 'language_preference',
   VIEW_PREFERENCE: 'monitor_preferred_view',
-  JWT_TOKEN: 'jwt_token',
+  JWT_TOKEN: 'jwt_token', // legacy only: purged on sight, never read/written as auth (HttpOnly cookie, v82)
+  ADMIN_SESSION: 'koala-admin-session', // UI hint only, not a credential
   TURNSTILE_TOKEN: 'turnstile_token',
   TURNSTILE_VERIFIED: 'turnstile_verified'
 }

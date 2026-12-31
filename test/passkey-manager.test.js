@@ -58,7 +58,7 @@ test('one registration flow passes the server options through for every authenti
   await state.add()
   const begin = calls.find(call => call.data.action === 'passkey_register_options')
   const finish = calls.find(call => call.data.action === 'passkey_register_verify')
-  assert.deepEqual(begin.data, { action: 'passkey_register_options', password: 'password' })
+  assert.deepEqual(begin.data, { action: 'passkey_register_options', password: 'password', current_password: 'password' })
   assert.equal(receivedOptions, options.data.options)
   assert.equal(finish.data.name, 'backup')
   assert.equal(state.message.value, 'passkeyAdded')

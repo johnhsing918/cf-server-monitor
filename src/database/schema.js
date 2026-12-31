@@ -575,18 +575,44 @@ export function currentWeekKey(now = Date.now()) {
   return sunday.toISOString().slice(0, 10);
 }
 
+const ROTATION_LOCK_TTL_MS = 10 * 60 * 1000;
+async function claimCronLock(db, name, ttlMs = ROTATION_LOCK_TTL_MS) {
+  // Atomic claim row (#18): insert-or-steal-if-expired in one statement;
+  // RETURNING tells us whether we won. Main and backup share the D1, so
+  // exactly one of them rotates a given week.
+  const owner = crypto.randomUUID();
+  const now = Date.now();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS cron_locks (
+    name TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at INTEGER NOT NULL)`).run();
+  const row = await db.prepare(
+    `INSERT INTO cron_locks (name, owner, expires_at) VALUES (?, ?, ?)
+     ON CONFLICT(name) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
+     WHERE cron_locks.expires_at < ?
+     RETURNING owner`
+  ).bind(name, owner, now + ttlMs, now).first();
+  return row && row.owner === owner ? owner : null;
+}
+async function releaseCronLock(db, name, owner) {
+  if (!owner) return;
+  await db.prepare('DELETE FROM cron_locks WHERE name = ? AND owner = ?')
+    .bind(name, owner).run().catch(() => {});
+}
+
 export async function weeklyCleanup(db, options = {}) {
   const weekKey = currentWeekKey(options.now ?? Date.now());
+  let lockOwner = null;
   try {
     // Idempotent per week + catch-up: a marker records the last rotated
     // week. Duplicate cron fires are no-ops; a missed Sunday rotates on the
-    // next hourly run instead of never. First run on an existing deployment
+    // next attempt instead of never. First run on an existing deployment
     // only initializes the marker (no surprise mid-week rotation).
-    let marker = null;
-    try {
-      const row = await db.prepare("SELECT value FROM settings WHERE key = 'history_rotation_week'").first();
-      marker = row?.value || null;
-    } catch (_) {}
+    const readMarker = async () => {
+      try {
+        const row = await db.prepare("SELECT value FROM settings WHERE key = 'history_rotation_week'").first();
+        return row?.value || null;
+      } catch (_) { return null; }
+    };
+    let marker = await readMarker();
     if (marker === weekKey) return { success: true, skipped: true, message: 'alreadyRotated' };
     if (!marker && !options.force) {
       await db.prepare(
@@ -594,6 +620,11 @@ export async function weeklyCleanup(db, options = {}) {
       ).bind('history_rotation_week', weekKey).run().catch(() => {});
       return { success: true, skipped: true, message: 'rotationMarkerInitialized' };
     }
+    lockOwner = await claimCronLock(db, 'weekly_rotation');
+    if (!lockOwner) return { success: true, skipped: true, message: 'rotationLocked' };
+    // Re-check under the lock: the other deployment may have just rotated.
+    marker = await readMarker();
+    if (marker === weekKey) return { success: true, skipped: true, message: 'alreadyRotated' };
     debug('[Cleanup] 开始执行表轮换操作...');
     await db.prepare(`DROP TABLE IF EXISTS metrics_history_old`).run();
     const currentTable = await db.prepare(
@@ -612,6 +643,8 @@ export async function weeklyCleanup(db, options = {}) {
   } catch (e) {
     console.error('[Cleanup] 表轮换失败:', e);
     return { success: false, error: e.message };
+  } finally {
+    await releaseCronLock(db, 'weekly_rotation', lockOwner);
   }
 }
 
@@ -638,15 +671,61 @@ export async function saveMetricsHistory(db, serverId, historyPartitionId, rawMe
     return Math.max(0, Math.min(100, num));
   };
 
+  // Same-second reports (cross-isolate, WSS vs HTTP) collide on the
+  // (partition, second) primary key. Merge instead of dropping the
+  // second sample: avg for gauges/probes, max for rates/counts and
+  // monotonic counters, latest non-empty for text/identity fields.
+  const HISTORY_AVG_COLUMNS = new Set([
+    'cpu', 'ram_used', 'swap_used',
+    ...['ct', 'cu', 'cm', 'bd', 'node_1', 'node_2', 'node_3', 'node_4']
+      .flatMap(f => [`ping_${f}`, `loss_${f}`])
+  ]);
+  const HISTORY_MAX_COLUMNS = new Set([
+    'net_in_speed', 'net_out_speed', 'net_rx', 'net_tx',
+    'net_rx_monthly', 'net_tx_monthly', 'processes', 'tcp_conn', 'udp_conn',
+    'ram_total', 'swap_total', 'disk_total', 'disk_used', 'cpu_cores',
+    'disk_read_bps', 'disk_write_bps', 'disk_read_iops',
+    'disk_write_iops', 'disk_await_ms', 'disk_util'
+  ]);
+  const mergeExpression = (column) => {
+    if (HISTORY_AVG_COLUMNS.has(column)) {
+      return `${column} = CASE
+        WHEN excluded.${column} IS NULL OR excluded.${column} = 'false' THEN ${column}
+        WHEN ${column} IS NULL OR ${column} = 'false' THEN excluded.${column}
+        ELSE (${column} + excluded.${column}) / 2.0 END`;
+    }
+    if (HISTORY_MAX_COLUMNS.has(column)) {
+      return `${column} = CASE
+        WHEN ${column} IS NULL THEN excluded.${column}
+        WHEN excluded.${column} IS NULL THEN ${column}
+        ELSE MAX(${column}, excluded.${column}) END`;
+    }
+    if (column === 'timestamp') {
+      return `timestamp = MAX(timestamp, excluded.timestamp)`;
+    }
+    // Text / identity columns: latest non-empty wins ('0' is the
+    // placeholder for an undetected IP).
+    return `${column} = CASE
+      WHEN excluded.${column} IS NOT NULL AND excluded.${column} <> ''
+        AND excluded.${column} <> '0' THEN excluded.${column}
+      ELSE ${column} END`;
+  };
+  const conflictUpdate = HISTORY_INSERT_COLUMNS
+    .filter(column => column !== 'id' && column !== 'server_id')
+    .map(mergeExpression)
+    .join(',\n      ');
+
   const insertHistoryRow = async () => {
     const diskMetrics = flattenDiskMetrics(metrics);
 
-    await db.prepare(`
+    return db.prepare(`
     INSERT INTO metrics_history (
       ${HISTORY_INSERT_COLUMNS.join(', ')}
     ) VALUES (
       ${HISTORY_INSERT_COLUMNS.map(() => '?').join(', ')}
     )
+    ON CONFLICT(id) DO UPDATE SET
+      ${conflictUpdate}
   `).bind(
     historyId,
     serverId,
@@ -705,19 +784,17 @@ export async function saveMetricsHistory(db, serverId, historyPartitionId, rawMe
   };
 
   try {
-    await insertHistoryRow();
+    return await insertHistoryRow();
   } catch (e) {
     if (e?.message && /has no column/i.test(e.message)) {
       console.warn('检测到数据库字段缺失，尝试添加缺失字段...');
       await addHistoryColumns(db);
-      try {
-        await insertHistoryRow();
-      } catch (retryError) {
-        console.error('保存历史数据失败:', retryError);
-      }
-      return;
+      // Retry result is returned; a second failure propagates to the
+      // caller instead of being silently swallowed.
+      return insertHistoryRow();
     }
     console.error('保存历史数据失败:', e);
+    throw e;
   }
 }
 

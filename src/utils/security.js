@@ -89,14 +89,45 @@ export function perServerAgentSecret(env, serverId) {
   if (!root || !serverId) return '';
   return deriveSecret(root, `agent:${serverId}`);
 }
-// Accept (a) legacy global API_SECRET (existing agents), (b) AGENT_SECRET if
-// configured, (c) per-server derived secret. Constant-time each candidate.
-export function verifyAgentSecret(env, serverId, provided) {
+// Auto-discovery agents have no server id yet; they get their own
+// domain-separated derived secret instead of the global API_SECRET, so
+// install commands never embed the root secret. Accepted only for
+// empty-id reports (see verifyAgentSecret).
+export function autoDiscoveryAgentSecret(env) {
+  const root = env?.AGENT_SECRET || env?.API_SECRET || '';
+  if (!root) return '';
+  return deriveSecret(root, 'agent:auto-discovery');
+}
+// Legacy global-secret acceptance is a migration bridge only. It stays on
+// while the setting is absent (existing agents keep reporting), and the
+// operator flips settings.legacy_agent_secret_enabled to 'false' once every
+// agent carries its per-server secret; from then on only the per-server
+// derived secret is accepted. loadSiteSettings publishes the stored flag
+// here so sync callers (update handler, DO) honour it without a DB read;
+// callers that already hold settings may pass { legacyEnabled } explicitly.
+let legacyAgentSecretEnabled = true;
+export function setLegacyAgentSecretEnabled(value) {
+  if (value === undefined || value === null || value === '') return;
+  legacyAgentSecretEnabled = !(value === false || value === 'false' || value === '0');
+}
+export function isLegacyAgentSecretEnabled(env, options = {}) {
+  if (options.legacyEnabled !== undefined) return Boolean(options.legacyEnabled);
+  const envFlag = env?.LEGACY_AGENT_SECRET_ENABLED;
+  if (envFlag !== undefined && envFlag !== '') {
+    return !(envFlag === false || envFlag === 'false' || envFlag === '0');
+  }
+  return legacyAgentSecretEnabled;
+}
+export function verifyAgentSecret(env, serverId, provided, options = {}) {
   if (!provided || typeof provided !== 'string' || provided.length > 512) return false;
-  const candidates = [env?.API_SECRET, env?.AGENT_SECRET, perServerAgentSecret(env, serverId)]
-    .filter((v, i, arr) => v && arr.indexOf(v) === i);
+  const candidates = [perServerAgentSecret(env, serverId)];
+  if (!serverId) candidates.push(autoDiscoveryAgentSecret(env));
+  if (isLegacyAgentSecretEnabled(env, options)) {
+    candidates.push(env?.API_SECRET, env?.AGENT_SECRET);
+  }
+  const unique = candidates.filter((v, i, arr) => v && arr.indexOf(v) === i);
   let ok = false;
-  for (const candidate of candidates) ok = constantTimeEqual(provided, candidate) || ok;
+  for (const candidate of unique) ok = constantTimeEqual(provided, candidate) || ok;
   return ok;
 }
 
@@ -209,6 +240,69 @@ export async function clearAuthFailures(db, scope) {
     await db.prepare('DELETE FROM auth_rate_limits WHERE scope = ?').bind(scope).run();
   } catch (_) {}
 }
+
+// Atomic attempt reservation (v82 #5): the counter is incremented in the
+// same single-statement upsert that decides admission, BEFORE any expensive
+// password hashing runs, so N parallel guesses cannot all pass a
+// check-then-record gate. A reservation that ends in success is cleared by
+// the caller (clearAuthFailures); a failure simply keeps the count, which
+// is exactly the old failure semantics. Entries are reserved in order; if a
+// later scope denies, earlier reservations are released best-effort.
+async function reserveOne(db, scope, limit, windowMs, lockMs, now) {
+  const windowStart = Math.floor(now / windowMs) * windowMs;
+  try {
+    await ensureRateTable(db);
+    const row = await db.prepare(`INSERT INTO auth_rate_limits (scope, window_start, failures, locked_until)
+      VALUES (?, ?, 1, CASE WHEN 1 >= ? THEN ? ELSE 0 END)
+      ON CONFLICT(scope) DO UPDATE SET
+        failures = CASE WHEN window_start = excluded.window_start THEN failures + 1 ELSE 1 END,
+        window_start = excluded.window_start,
+        locked_until = CASE
+          WHEN locked_until > ? THEN locked_until
+          WHEN (CASE WHEN window_start = excluded.window_start THEN failures + 1 ELSE 1 END) >= ?
+          THEN ? ELSE 0 END
+      WHERE locked_until <= ?
+        AND (window_start <> excluded.window_start OR failures < ?)
+      RETURNING failures, locked_until`)
+      .bind(scope, windowStart, limit, now + lockMs, now, limit, now + lockMs, now, limit).first();
+    if (!row) {
+      const existing = await db.prepare('SELECT window_start, locked_until FROM auth_rate_limits WHERE scope = ?')
+        .bind(scope).first().catch(() => null);
+      const retry = existing && Number(existing.locked_until) > now
+        ? Math.ceil((Number(existing.locked_until) - now) / 1000)
+        : Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
+      return { allowed: false, retryAfterSeconds: retry };
+    }
+    return { allowed: true, retryAfterSeconds: 0 };
+  } catch (_) {
+    // D1 unavailable/mocked: memory limiter still bounds this isolate.
+    const rl = memoryRateLimit(scope, limit, windowMs, now);
+    return { allowed: rl.allowed, retryAfterSeconds: rl.retryAfterSeconds };
+  }
+}
+export async function releaseAuthReservation(db, scope, windowMs, now = Date.now()) {
+  const windowStart = Math.floor(now / windowMs) * windowMs;
+  try {
+    await ensureRateTable(db);
+    await db.prepare(`UPDATE auth_rate_limits
+      SET failures = MAX(failures - 1, 0),
+          locked_until = CASE WHEN failures - 1 <= 0 THEN 0 ELSE locked_until END
+      WHERE scope = ? AND window_start = ?`).bind(scope, windowStart).run();
+  } catch (_) { /* best effort */ }
+}
+export async function reserveAuthAttempts(db, entries, windowMs, lockMs = windowMs, now = Date.now()) {
+  const reserved = [];
+  for (const { scope, limit } of entries) {
+    const result = await reserveOne(db, scope, limit, windowMs, lockMs, now);
+    if (!result.allowed) {
+      for (const done of reserved) await releaseAuthReservation(db, done, windowMs, now);
+      return { allowed: false, retryAfterSeconds: result.retryAfterSeconds, scope };
+    }
+    reserved.push(scope);
+  }
+  return { allowed: true, retryAfterSeconds: 0, scopes: reserved };
+}
+
 export function tooManyRequestsResponse(retryAfterSeconds = 60) {
   return new Response(JSON.stringify({ error: 'rateLimited', code: 429 }), {
     status: 429,
@@ -247,7 +341,7 @@ export async function readJsonLimited(request, maxBytes) {
 }
 
 // ---------- Response headers ----------
-export function applySecurityHeaders(response, { noStore = false } = {}) {
+export function applySecurityHeaders(response, { noStore = false, secure = false } = {}) {
   if (!response || response.status === 101) return response;
   const headers = new Headers(response.headers);
   if (!headers.has('X-Content-Type-Options')) headers.set('X-Content-Type-Options', 'nosniff');
@@ -257,6 +351,9 @@ export function applySecurityHeaders(response, { noStore = false } = {}) {
     headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
   }
   if (!headers.has('Cross-Origin-Opener-Policy')) headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  if (secure && !headers.has('Strict-Transport-Security')) {
+    headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   if (noStore) headers.set('Cache-Control', 'no-store');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
@@ -282,4 +379,69 @@ export function clampNumber(value, min, max, fallback = 0) {
 }
 export function sanitizeShortString(value, maxLength = 128) {
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLength);
+}
+
+// CSRF defence-in-depth for cookie-authenticated admin writes (v82 #6/#25):
+// a present Origin must be same-origin (or an explicitly CORS-allowlisted
+// origin), and an explicit cross-site fetch metadata header is rejected.
+// Requests without Origin (curl, native apps, Bearer clients) are allowed;
+// they cannot be driven by a victim browser.
+export function isAdminWriteOriginAllowed(request, allowedOrigins = []) {
+  const fetchSite = String(request?.headers?.get?.('Sec-Fetch-Site') || '').toLowerCase();
+  if (fetchSite === 'cross-site') return false;
+  const origin = request?.headers?.get?.('Origin');
+  if (!origin) return true;
+  try {
+    if (origin === new URL(request.url).origin) return true;
+  } catch (_) { return false; }
+  return Array.isArray(allowedOrigins) && allowedOrigins.includes(origin);
+}
+
+// ---------- Settings secrets encryption at rest (v82 #25) ----------
+// AES-GCM under a key derived from env.API_SECRET (never stored in D1), so a
+// database-only leak does not expose third-party tokens. Values are tagged
+// enc:v1: ; untagged legacy plaintext stays readable and is re-encrypted on
+// the next settings save. If the root is unknown in an isolate, decryption
+// fails closed (empty string) rather than leaking ciphertext downstream.
+export const ENCRYPTED_SECRET_PREFIX = 'enc:v1:';
+export function isEncryptedSecret(value) {
+  return typeof value === 'string' && value.startsWith(ENCRYPTED_SECRET_PREFIX);
+}
+const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = value => Uint8Array.from(
+  atob(value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4)),
+  c => c.charCodeAt(0));
+async function settingsEncryptionKey(root, label) {
+  const derived = deriveSecret(root, `settings-encryption:${label}`);
+  if (!derived) return null;
+  const hash = await crypto.subtle.digest('SHA-256', encoder.encode(derived));
+  return crypto.subtle.importKey('raw', new Uint8Array(hash), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+export async function encryptSecretValue(plaintext, root, label) {
+  const value = String(plaintext ?? '');
+  if (!value || isEncryptedSecret(value) || !root) return value;
+  const key = await settingsEncryptionKey(root, label);
+  if (!key) return value;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: encoder.encode(label) }, key, encoder.encode(value));
+  const combined = new Uint8Array(iv.length + ciphertext.byteLength);
+  combined.set(iv, 0);
+  combined.set(new Uint8Array(ciphertext), iv.length);
+  return ENCRYPTED_SECRET_PREFIX + b64url(combined);
+}
+export async function decryptSecretValue(stored, root, label) {
+  const value = String(stored ?? '');
+  if (!isEncryptedSecret(value)) return value;
+  if (!root) return '';
+  try {
+    const key = await settingsEncryptionKey(root, label);
+    const combined = unb64url(value.slice(ENCRYPTED_SECRET_PREFIX.length));
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: combined.slice(0, 12), additionalData: encoder.encode(label) },
+      key, combined.slice(12));
+    return new TextDecoder().decode(plain);
+  } catch (_) {
+    return '';
+  }
 }

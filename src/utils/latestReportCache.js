@@ -91,3 +91,10 @@ export function getWorkerLatestReportUpdates(serverIds, now = Date.now()) {
 export function getLatestReportSampleTimestamp(update) {
   return getLatestSampleTimestamp(update?.samples);
 }
+
+export function clearLatestReportUpdate(serverId) {
+  if (serverId) latestReportUpdates.delete(String(serverId));
+}
+export function clearAllLatestReportUpdates() {
+  latestReportUpdates.clear();
+}

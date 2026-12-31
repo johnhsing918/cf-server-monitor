@@ -9,12 +9,14 @@ import {
   normalizeAppPassword,
   validateAppPassword
 } from '../src/utils/settings.js';
-import { APP_PASSWORD_HEADER, generateToken, hasAppPasswordAccess } from '../src/middleware/auth.js';
+import { APP_PASSWORD_HEADER, generateToken, hasAppPasswordAccess, verifyAppPasswordAccess } from '../src/middleware/auth.js';
+import { hashPassword } from '../src/utils/common.js';
 import { handleAdminAPI } from '../src/handlers/admin.js';
 import { handleServerAPI, handleServersAPI } from '../src/handlers/dashboard.js';
 import { clearServerDetailCache, clearServersListCache } from '../src/utils/cache.js';
 
 const APP_PASSWORD = 'app-pass-0123456789';
+const ADMIN_PASSWORD = 'correct-admin-password';
 
 const normalizeSql = (sql) => String(sql).replace(/\s+/g, ' ').trim();
 
@@ -86,6 +88,9 @@ function createSettingsDb() {
         if (/^SELECT value FROM settings WHERE key = 'site_options'$/.test(text)) {
           return { value: JSON.stringify(siteOptions) };
         }
+        if (/INSERT INTO auth_rate_limits/.test(text)) {
+          return { failures: 1, locked_until: 0 };
+        }
         return null;
       },
       async all() {
@@ -113,7 +118,7 @@ function createSaveRequest(token, settings) {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`
     },
-    body: JSON.stringify({ action: 'save_settings', settings })
+    body: JSON.stringify({ action: 'save_settings', settings, current_password: ADMIN_PASSWORD })
   });
 }
 
@@ -211,7 +216,7 @@ test('save_settings 会校验并落库 app_password，非法长度直接拒绝',
   clearSiteSettingsCache();
   const db = createSettingsDb();
   const env = { API_SECRET: 'secret', DB: db };
-  const sys = { password: 'hashed', jwt_secret: 'x'.repeat(32) };
+  const sys = { username: 'admin', password: await hashPassword(ADMIN_PASSWORD), jwt_secret: 'x'.repeat(40) };
   const token = await generateToken(env, sys);
 
   const saved = await handleAdminAPI(
@@ -224,25 +229,36 @@ test('save_settings 会校验并落库 app_password，非法长度直接拒绝',
   assert.equal(saved.status, 200);
   const siteWrite = db.writes.find(entry => entry.args[0] === 'site_options');
   assert.ok(siteWrite, 'site_options 未被写入');
-  assert.equal(JSON.parse(siteWrite.args[1]).app_password, 'sha256$' + createHash('sha256').update(APP_PASSWORD).digest('hex'), 'v81 起 app_password 以 sha256 哈希落库，不存明文');
+  const storedAppPassword = JSON.parse(siteWrite.args[1]).app_password;
+  assert.match(storedAppPassword, /^app1\$pbkdf2_sha256\$/, 'v82 起 app_password 以 salted slow hash 落库，不存明文');
+  assert.equal(storedAppPassword.includes(APP_PASSWORD), false);
+  assert.equal(await verifyAppPasswordAccess(
+    createRequest('/api/servers', { [APP_PASSWORD_HEADER]: APP_PASSWORD }),
+    { app_password: storedAppPassword }
+  ), true);
+  // Sync legacy verifier must fail closed on the slow hash, never truthy.
+  assert.equal(hasAppPasswordAccess(
+    createRequest('/api/servers', { [APP_PASSWORD_HEADER]: APP_PASSWORD }),
+    { app_password: storedAppPassword }
+  ), false);
 
-  const before = db.writes.length;
+  const before = db.writes.filter(entry => entry.args[0] === 'site_options').length;
   const rejected = await handleAdminAPI(
     createSaveRequest(token, { app_password: 'too-short' }),
     { API_SECRET: 'secret', DB: db },
-    { password: 'hashed', jwt_secret: 'x'.repeat(32) },
+    { username: 'admin', password: await hashPassword(ADMIN_PASSWORD), jwt_secret: 'x'.repeat(40) },
     null,
     { waitUntil() {} }
   );
   assert.equal(rejected.status, 400);
   assert.equal((await rejected.json()).error, 'invalidAppPassword');
-  assert.equal(db.writes.length, before, '校验失败时不应写库');
+  assert.equal(db.writes.filter(entry => entry.args[0] === 'site_options').length, before, '校验失败时不应写设置库');
 
   // 留空表示关闭，允许保存。
   const cleared = await handleAdminAPI(
     createSaveRequest(token, { app_password: '' }),
     { API_SECRET: 'secret', DB: db },
-    { password: 'hashed', jwt_secret: 'x'.repeat(32) },
+    { username: 'admin', password: await hashPassword(ADMIN_PASSWORD), jwt_secret: 'x'.repeat(40) },
     null,
     { waitUntil() {} }
   );
@@ -254,24 +270,26 @@ test('save_settings 会校验并落库 app_password，非法长度直接拒绝',
 
 test('全局 Turnstile 对 App 口令放行，登录处也可由 App 口令绕过', () => {
   const indexSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-  assert.match(indexSource, /turnstileEnabled && !hasAppPasswordAccess\(request, sys\)/);
+  assert.match(indexSource, /turnstileEnabled && !await verifyAppPasswordAccess\(request, sys\)/);
 
   const adminSource = readFileSync(new URL('../src/handlers/admin.js', import.meta.url), 'utf8');
   const loginStart = adminSource.indexOf('async function handleLoginAction');
   const loginGate = adminSource.slice(loginStart, adminSource.indexOf('validateCredentials', loginStart));
-  assert.match(loginGate, /hasAppPasswordAccess/, '登录校验应接入 App 口令以绕过 Turnstile');
+  assert.match(loginGate, /verifyAppPasswordAccess/, '登录校验应接入 App 口令以绕过 Turnstile');
 });
 
 test('登录时携带正确 App 口令可绕过 Turnstile，但凭据仍须正确', async () => {
   resetCaches();
-  const env = { API_SECRET: 'secret' };
+  const env = { API_SECRET: 'test-api-secret-value', DB: createSettingsDb() };
   const sys = {
     turnstile_enabled: 'true',
     turnstile_login_enabled: 'true',
-    turnstile_secret_key: 'secret',
+    turnstile_secret_key: 'turnstile-secret',
+    turnstile_site_key: 'turnstile-site-key',
+    jwt_secret: 'x'.repeat(40),
     app_password: APP_PASSWORD,
     username: 'admin',
-    password: ''
+    password: await hashPassword(ADMIN_PASSWORD)
   };
 
   const buildLogin = (password) => new Request('https://example.com/admin/api', {
@@ -284,7 +302,7 @@ test('登录时携带正确 App 口令可绕过 Turnstile，但凭据仍须正�
   });
 
   // App 口令正确 → 跳过 Turnstile，凭据正确则登录成功并下发 token
-  const ok = await handleAdminAPI(buildLogin('secret'), env, sys);
+  const ok = await handleAdminAPI(buildLogin(ADMIN_PASSWORD), env, sys);
   assert.equal(ok.status, 200);
   assert.ok((await ok.json()).token);
 
@@ -296,7 +314,7 @@ test('登录时携带正确 App 口令可绕过 Turnstile，但凭据仍须正�
   const noPass = new Request('https://example.com/admin/api', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'login', username: 'admin', password: 'secret' })
+    body: JSON.stringify({ action: 'login', username: 'admin', password: ADMIN_PASSWORD })
   });
   const noPassRes = await handleAdminAPI(noPass, env, sys);
   assert.equal(noPassRes.status, 403);

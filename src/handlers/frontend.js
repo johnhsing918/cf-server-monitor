@@ -423,7 +423,25 @@ async function serveThemeAsset(request, themeUrl) {
   });
 }
 
-async function loadThemeIndex(themeUrl) {
+async function verifyThemeSri(bytes, expectedSri) {
+  const expected = String(expectedSri || '').trim();
+  if (!expected) return true;
+  if (!/^sha256-[A-Za-z0-9+/]+={0,2}$/.test(expected)) return false;
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const digestBytes = new Uint8Array(digest);
+  let binary = '';
+  for (let i = 0; i < digestBytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...digestBytes.subarray(i, i + 0x8000));
+  }
+  const actual = `sha256-${btoa(binary)}`;
+  let diff = actual.length ^ expected.length;
+  for (let i = 0; i < Math.max(actual.length, expected.length); i++) {
+    diff |= (actual.charCodeAt(i) || 0) ^ (expected.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+async function loadThemeIndex(themeUrl, expectedSri = '') {
   const parsedTheme = parseThemeUrl(themeUrl);
   if (!parsedTheme) return null;
 
@@ -435,9 +453,16 @@ async function loadThemeIndex(themeUrl) {
   );
 
   if (!response.ok) return null;
-  const html = await response.text();
-  if (html.length > 2 * 1024 * 1024) return null;
-  return normalizeThemeAssetUrls(html);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > 2 * 1024 * 1024) return null;
+  // Stored SRI (pinned when the theme was saved) is verified against
+  // the fetched bytes on every serve, cache hits included; a mismatch
+  // rejects the theme instead of serving tampered/changed code.
+  if (!await verifyThemeSri(bytes, expectedSri)) {
+    console.warn('[Theme] SRI mismatch, refusing to serve theme index');
+    return null;
+  }
+  return normalizeThemeAssetUrls(new TextDecoder().decode(bytes));
 }
 
 function buildHtmlResponse(html, settings, request, env = {}, previewThemeUrl = '') {
@@ -541,7 +566,10 @@ export async function serveFrontend(request, env, settings = null) {
   }
 
   if (!shouldUseBuiltinFrontend(path) && effectiveThemeUrl) {
-    const themeHtml = await loadThemeIndex(effectiveThemeUrl);
+    // SRI pins the configured theme only; previews of other themes are
+    // admin-authenticated above and not checked against it.
+    const expectedSri = previewThemeUrl ? '' : (settings.theme_sri || '');
+    const themeHtml = await loadThemeIndex(effectiveThemeUrl, expectedSri);
     if (themeHtml) {
       return buildHtmlResponse(themeHtml, settings, request, env, previewThemeUrl);
     }

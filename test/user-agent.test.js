@@ -14,6 +14,9 @@ import { handleUpdate } from '../src/handlers/update.js';
 import { MetricsBroadcaster } from '../src/durable/MetricsBroadcaster.js';
 import { buildClearUaCookie, buildUaCookie, generateToken } from '../src/middleware/auth.js';
 import { clearServerDetailCache } from '../src/utils/cache.js';
+import { hashPassword } from '../src/utils/common.js';
+
+const ADMIN_PASSWORD = 'correct-admin-password';
 
 // MetricsBroadcaster 构造时会用到 Workers 运行时的 WebSocketRequestResponsePair。
 globalThis.WebSocketRequestResponsePair = class WebSocketRequestResponsePair {
@@ -48,6 +51,9 @@ function createSettingsDb({ ua = DEFAULT_USER_AGENT, server = null } = {}) {
         }
         if (/MAX\(sort_order\)/.test(text)) {
           return { max_order: 0 };
+        }
+        if (/INSERT INTO auth_rate_limits/.test(text)) {
+          return { failures: 1, locked_until: 0 };
         }
         return null;
       },
@@ -93,7 +99,7 @@ function createAdminRequest(token, settings) {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`
     },
-    body: JSON.stringify({ action: 'save_settings', settings })
+    body: JSON.stringify({ action: 'save_settings', settings, current_password: ADMIN_PASSWORD })
   });
 }
 
@@ -179,7 +185,7 @@ test('save_settings 会把 ua 落库，非法值拒绝保存', async () => {
   clearSiteSettingsCache();
   const db = createSettingsDb();
   const env = { API_SECRET: 'secret', DB: db };
-  const sys = { password: 'hashed', jwt_secret: 'x'.repeat(32) };
+  const sys = { username: 'admin', password: await hashPassword(ADMIN_PASSWORD), jwt_secret: 'x'.repeat(40) };
   const token = await generateToken(env, sys);
 
   const response = await handleAdminAPI(
@@ -197,17 +203,17 @@ test('save_settings 会把 ua 落库，非法值拒绝保存', async () => {
   assert.equal(persisted.ua, 'MyAgent/1.0');
 
   // 非法值必须在写库前被拦下，避免带引号/中文的值进库后被静默回退成 cfsm。
-  const before = db.writes.length;
+  const before = db.writes.filter(entry => entry.args[0] === 'site_options').length;
   const rejected = await handleAdminAPI(
     createAdminRequest(token, { ua: 'bad"ua' }),
     { API_SECRET: 'secret', DB: db },
-    { password: 'hashed', jwt_secret: 'x'.repeat(32) },
+    { username: 'admin', password: await hashPassword(ADMIN_PASSWORD), jwt_secret: 'x'.repeat(40) },
     null,
     { waitUntil() {} }
   );
   assert.equal(rejected.status, 400);
   assert.equal((await rejected.json()).error, 'invalidUserAgent');
-  assert.equal(db.writes.length, before);
+  assert.equal(db.writes.filter(entry => entry.args[0] === 'site_options').length, before);
   clearSiteSettingsCache();
 });
 
@@ -215,7 +221,7 @@ test('非法 ua 不会留下「外观已保存、设置未保存」的半成品'
   clearSiteSettingsCache();
   const db = createSettingsDb();
   const env = { API_SECRET: 'secret', DB: db };
-  const sys = { password: 'hashed', jwt_secret: 'x'.repeat(32) };
+  const sys = { username: 'admin', password: await hashPassword(ADMIN_PASSWORD), jwt_secret: 'x'.repeat(40) };
   const token = await generateToken(env, sys);
 
   // display_mode 会触发 appearance_options 写库；ua 非法时必须在写库前就被拦下。
@@ -228,7 +234,7 @@ test('非法 ua 不会留下「外观已保存、设置未保存」的半成品'
   );
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error, 'invalidUserAgent');
-  assert.deepEqual(db.writes, [], '校验失败时不应有任何写库动作');
+  assert.deepEqual(db.writes.filter(entry => ['site_options', 'appearance_options'].includes(entry.args[0])), [], '校验失败时不应有任何设置写库动作');
   clearSiteSettingsCache();
 });
 

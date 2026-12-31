@@ -1096,3 +1096,7 @@ padding:5px 10px;overflow-wrap:anywhere}
 #koala-arena .ka-badge{font-size:9px;padding:1px 4px}
 #koala-arena td.ka-cell .ka-ms{font-size:14.5px}
 }
+
+/* v82 stale-on-error banner (Vue dashboard/detail + koala sections) */
+.koala-stale-banner{margin:14px auto;max-width:1200px;padding:10px 16px;border-radius:999px;background:rgba(60,20,20,.92);color:#fecaca;border:1px solid rgba(248,113,113,.5);font-size:13px;text-align:center}
+.ko-stale{color:#fca5a5!important;font-weight:700}

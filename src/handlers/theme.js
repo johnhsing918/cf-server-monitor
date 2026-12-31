@@ -42,12 +42,12 @@ const normalizeThemeStore = (data) => {
   return createEmptyThemeStore()
 }
 
-export async function handleTheme() {
-  const now = Math.floor(Date.now() / 1000)
-  if (cachedThemeStore && (now - cacheTime) < THEME_STORE_CACHE_TTL_SECONDS) {
-    return { ok: true, themeStore: cachedThemeStore, cached: true }
-  }
+const THEME_STORE_FAILURE_TTL_SECONDS = 60;
+const THEME_STORE_STALE_MAX_SECONDS = 3600;
+let failureCacheTime = 0;
+let inFlightThemeFetch = null;
 
+async function fetchThemeStore(now) {
   try {
     const res = await fetch(THEME_STORE_URL, {
       headers: { 'User-Agent': 'CFSM-Theme-Store' },
@@ -62,17 +62,64 @@ export async function handleTheme() {
     if (Number.isFinite(declared) && declared > THEME_STORE_MAX_BYTES) {
       return { ok: false, status: 502, error: 'themeStoreProxyFailed' };
     }
-    const text = await res.text();
-    if (text.length > THEME_STORE_MAX_BYTES) {
-      return { ok: false, status: 502, error: 'themeStoreProxyFailed' };
+    // Bounded read: never buffer an unbounded upstream body.
+    const reader = res.body?.getReader();
+    let text = '';
+    if (reader) {
+      const decoder = new TextDecoder();
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > THEME_STORE_MAX_BYTES) {
+          try { await reader.cancel(); } catch (_) {}
+          return { ok: false, status: 502, error: 'themeStoreProxyFailed' };
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } else {
+      text = await res.text();
+      if (text.length > THEME_STORE_MAX_BYTES) {
+        return { ok: false, status: 502, error: 'themeStoreProxyFailed' };
+      }
     }
     const data = JSON.parse(text)
     const themeStore = normalizeThemeStore(data)
 
     cachedThemeStore = themeStore
     cacheTime = now
+    failureCacheTime = 0
     return { ok: true, themeStore, cached: false }
   } catch (e) {
     return { ok: false, status: 0, error: 'themeStoreProxyFailed' }
   }
+}
+
+export async function handleTheme() {
+  const now = Math.floor(Date.now() / 1000)
+  if (cachedThemeStore && (now - cacheTime) < THEME_STORE_CACHE_TTL_SECONDS) {
+    return { ok: true, themeStore: cachedThemeStore, cached: true }
+  }
+  // Negative cache (#14): a failing upstream is retried at most once a
+  // minute per isolate instead of once per request; a recent good copy is
+  // served stale (bounded) rather than erroring the theme store.
+  if (failureCacheTime && (now - failureCacheTime) < THEME_STORE_FAILURE_TTL_SECONDS) {
+    if (cachedThemeStore && (now - cacheTime) < THEME_STORE_STALE_MAX_SECONDS) {
+      return { ok: true, themeStore: cachedThemeStore, cached: true, stale: true }
+    }
+    return { ok: false, status: 502, error: 'themeStoreProxyFailed', cached: true }
+  }
+  if (!inFlightThemeFetch) {
+    inFlightThemeFetch = fetchThemeStore(now).finally(() => { inFlightThemeFetch = null; });
+  }
+  const result = await inFlightThemeFetch;
+  if (!result.ok) {
+    failureCacheTime = Math.floor(Date.now() / 1000);
+    if (cachedThemeStore && (now - cacheTime) < THEME_STORE_STALE_MAX_SECONDS) {
+      return { ok: true, themeStore: cachedThemeStore, cached: true, stale: true }
+    }
+  }
+  return result;
 }

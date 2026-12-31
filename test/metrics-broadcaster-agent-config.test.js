@@ -16,18 +16,26 @@ globalThis.WebSocketRequestResponsePair = class WebSocketRequestResponsePair {
 };
 
 function makeBroadcaster(webSockets = [], env = { DB: {} }) {
-  return new MetricsBroadcaster({
+  const accepted = [];
+  const broadcaster = new MetricsBroadcaster({
     setWebSocketAutoResponse() {},
     getWebSockets() {
       return webSockets;
+    },
+    acceptWebSocket(ws, tags) {
+      accepted.push({ ws, tags });
     },
     storage: {
       async get() {
         return null;
       },
-      async put() {}
+      async put() {},
+      async setAlarm() {},
+      async deleteAlarm() {}
     }
   }, env);
+  broadcaster._accepted = accepted;
+  return broadcaster;
 }
 
 function makeSettingsDb(settingsSource) {
@@ -263,7 +271,7 @@ test('Durable Object rechecks Agent WSS schedule before accepting a socket', asy
   const body = await response.json();
   assert.equal(body.text, 'wss_schedule_inactive');
   assert.equal(body.connection_mode, 'http');
-  assert.equal(broadcaster.standardAgentWebSocketCount, 0);
+  assert.equal(broadcaster._accepted.length, 0, 'rejected upgrade must not accept a socket');
 });
 
 test('Durable Object rejects Agent WSS upgrade when report is disabled', async () => {
@@ -286,7 +294,7 @@ test('Durable Object rejects Agent WSS upgrade when report is disabled', async (
   assert.equal(body.code, 409);
   assert.equal(body.text, 'wss_disabled');
   assert.equal(body.connection_mode, 'http');
-  assert.equal(broadcaster.standardAgentWebSocketCount, 0);
+  assert.equal(broadcaster._accepted.length, 0, 'rejected upgrade must not accept a socket');
 });
 
 test('WSS agent config state only requests ack for fields in current report', () => {
@@ -301,48 +309,50 @@ test('WSS agent config state only requests ack for fields in current report', ()
   );
 });
 
-test('WSS agent standard WebSocket adapter preserves attachment state', async () => {
+test('WSS agent hibernation accept preserves attachment state', async () => {
+  // v82: the standard (non-hibernating) adapter is gone; agent sockets
+  // are accepted through the DO hibernation API with a tag, and
+  // messages arrive via webSocketMessage with the attachment intact.
   const broadcaster = makeBroadcaster();
-  const listeners = {};
+  assert.equal(broadcaster._acceptStandardAgentWebSocket, undefined);
   const sent = [];
-  let accepted = false;
+  let standardAccepted = false;
+  let attachment = null;
   const server = {
     accept() {
-      accepted = true;
+      standardAccepted = true;
     },
     send(message) {
       sent.push(message);
     },
     close() {},
-    addEventListener(type, handler) {
-      listeners[type] = handler;
+    serializeAttachment(value) {
+      attachment = value;
+    },
+    deserializeAttachment() {
+      return attachment;
     }
   };
 
-  let finish;
-  const handled = new Promise(resolve => {
-    finish = resolve;
-  });
-  broadcaster._handleAgentReportMessage = async (ws, rawMessage, attachment) => {
+  broadcaster._handleAgentReportMessage = async (ws, rawMessage, currentAttachment) => {
     assert.equal(rawMessage, '{"metrics":{}}');
-    assert.equal(attachment.kind, 'agent-report');
-    ws.serializeAttachment({ ...attachment, authenticated: true, serverId: 'server-1' });
+    assert.equal(currentAttachment.kind, 'agent-report');
+    ws.serializeAttachment({ ...currentAttachment, authenticated: true, serverId: 'server-1' });
     ws.send('ok');
-    finish();
   };
 
-  const ws = broadcaster._acceptStandardAgentWebSocket(server, { kind: 'agent-report' });
-  assert.equal(accepted, true);
-  assert.equal(broadcaster.standardAgentWebSocketCount, 1);
+  const ws = broadcaster._acceptAgentWebSocket(server, {
+    kind: 'agent-report',
+    authenticated: false,
+    authDeadlineAt: Date.now() + 10_000
+  });
+  assert.equal(ws, server);
+  assert.equal(standardAccepted, false, 'standard accept() must not be used');
+  assert.deepEqual(broadcaster._accepted, [{ ws: server, tags: ['agent-report'] }]);
 
-  listeners.message({ data: '{"metrics":{}}' });
-  await handled;
-
-  assert.equal(ws.deserializeAttachment().serverId, 'server-1');
+  await broadcaster.webSocketMessage(server, '{"metrics":{}}');
+  assert.equal(server.deserializeAttachment().serverId, 'server-1');
   assert.deepEqual(sent, ['ok']);
-
-  listeners.close();
-  assert.equal(broadcaster.standardAgentWebSocketCount, 0);
 });
 
 test('WSS agent ack suggests configured realtime or idle report interval', () => {
@@ -865,10 +875,18 @@ test('batch push latestReportOnly keeps latest report updates without subscriber
   assert.equal(body.latestReportOnly, true);
   assert.equal(body.subscribers, 0);
 
-  const latestResponse = await broadcaster.fetch(new Request('http://internal/latest-report-updates', {
+  // Public read while hidden-server state is unknown fails closed.
+  const publicResponse = await broadcaster.fetch(new Request('http://internal/latest-report-updates', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ serverIds: ['server-1'] })
+  }));
+  assert.deepEqual((await publicResponse.json()).updates, []);
+
+  const latestResponse = await broadcaster.fetch(new Request('http://internal/latest-report-updates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ serverIds: ['server-1'], canViewPrivate: true })
   }));
   const latest = await latestResponse.json();
 
@@ -892,8 +910,8 @@ test('Agent WSS batches all-scope subscribers while single-server subscribers st
     }
   });
   const broadcaster = makeBroadcaster([
-    makeFrontendSocket({ scope: 'all', serverIds: ['server-1', 'server-2'] }, allMessages),
-    makeFrontendSocket({ scope: 'server-1', serverIds: [] }, singleMessages)
+    makeFrontendSocket({ kind: 'frontend', scope: 'all', serverIds: ['server-1', 'server-2'], canViewPrivate: true }, allMessages),
+    makeFrontendSocket({ kind: 'frontend', scope: 'server-1', serverIds: [], canViewPrivate: true }, singleMessages)
   ]);
 
   await broadcaster._ingestRealtimeUpdates([{
@@ -914,7 +932,7 @@ test('Agent WSS batches all-scope subscribers while single-server subscribers st
   assert.equal(singleMessages.every(message => message.updates.length === 1), true);
   assert.notEqual(broadcaster.frontendBroadcastTimer, null);
 
-  broadcaster._flushFrontendBroadcastBatch();
+  await broadcaster._flushFrontendBroadcastBatch();
 
   assert.equal(allMessages.length, 1);
   assert.equal(allMessages[0].type, 'batchUpdate');

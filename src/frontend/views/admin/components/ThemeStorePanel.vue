@@ -810,7 +810,7 @@ const saveThemeUrl = async (themeUrl, applyingId) => {
         ...buildAppearanceSettings(themeOptions),
         theme_url: themeUrl
       }
-    }, props.selectedApiIndex)
+    }, props.selectedApiIndex, { reauth: !!themeUrl })
 
     if (result.error) {
       showThemeMessage(props.trans[result.error] || result.error || props.trans.themeApplyFailed)
@@ -847,7 +847,7 @@ const saveMikusTheme = async (enabled, applyingId) => {
         ...buildAppearanceSettings(themeOptions),
         theme_url: ''
       }
-    }, props.selectedApiIndex)
+    }, props.selectedApiIndex, { reauth: false })
 
     if (result.error) {
       showThemeMessage(props.trans[result.error] || result.error || props.trans.themeApplyFailed)

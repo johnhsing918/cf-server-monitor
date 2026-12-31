@@ -71,10 +71,17 @@ export function buildCspHeader({ staticDomains = [], apiDomains = [] } = {}) {
   // images cannot execute script, so https: is safe here and avoids admins
   // widening script-src just to show a background.
   const imgSources = ["'self'", 'https:', 'data:', 'blob:'];
+  // script-src carries no 'unsafe-inline' (#6): the shell loads only
+  // external scripts. Inline event-handler attributes (font preload swap)
+  // still need script-src-attr until the frontend drops them; style
+  // attributes from Vue bindings keep style-src-attr 'unsafe-inline'.
+  // KOALA_ASSET_DOMAINS serve fonts/styles/connect only, never scripts.
   return [
     buildDirective('default-src', ["'self'"]),
-    buildDirective('script-src', ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, INSIGHTS_DOMAIN, ...KOALA_ASSET_DOMAINS, ...staticDomains]),
+    buildDirective('script-src', ["'self'", TURNSTILE_DOMAIN, INSIGHTS_DOMAIN, ...staticDomains]),
+    buildDirective('script-src-attr', ["'unsafe-inline'"]),
     buildDirective('style-src', ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, FONTS_API_DOMAIN, ...KOALA_ASSET_DOMAINS, ...staticDomains]),
+    buildDirective('style-src-attr', ["'unsafe-inline'"]),
     buildDirective('img-src', imgSources),
     buildDirective('media-src', imgSources),
     buildDirective('font-src', ["'self'", TURNSTILE_DOMAIN, FONTS_STATIC_DOMAIN, ...KOALA_ASSET_DOMAINS, ...staticDomains]),

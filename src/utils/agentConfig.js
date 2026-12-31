@@ -1,5 +1,5 @@
 import { md5Hash } from './common.js';
-import { isWssReportConfigured, sanitizeUserAgent } from './settings.js';
+import { sanitizeUserAgent } from './settings.js';
 
 export const AGENT_CONFIG_SCHEMA_VERSION = 7;
 export const AGENT_CONFIG_LEGACY_SCHEMA_VERSION = 3;
@@ -127,6 +127,108 @@ function storedInteger(value, allowedValues, fallback) {
 
 export function normalizeWssReportInterval(value) {
   return storedInteger(value, ALLOWED_WSS_REPORT_INTERVALS, DEFAULT_WSS_REPORT_INTERVAL);
+}
+
+// --- WSS schedule: fail closed on invalid stored values (v82 item 25) ---
+// settings.js historically laundered corrupt values into permissive defaults
+// (invalid wss_report_enabled -> 'true', non-array wss_report_hours -> all
+// hours). Anything that reaches this layer un-laundered must therefore be
+// validated strictly here: an unrecognised value disables WSS (agents fall
+// back to HTTP) instead of silently enabling it around the clock.
+// Missing values keep their legacy meaning: enabled flag absent = disabled
+// at this layer (loadSiteSettings supplies the product default), hours
+// absent = all hours.
+const WSS_ENABLED_TRUE = new Set([true, 1, 'true', '1', 'yes', 'on']);
+const WSS_ENABLED_FALSE = new Set([false, 0, 'false', '0', 'no', 'off', '', null, undefined]);
+
+function parseStrictWssHour(value) {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value >= 0 && value <= 23 ? value : null;
+  }
+  if (typeof value === 'string' && /^\d{1,2}$/.test(value.trim())) {
+    const hour = Number(value.trim());
+    return hour >= 0 && hour <= 23 ? hour : null;
+  }
+  return null;
+}
+
+// Returns { valid, hours } — hours is null when the value is invalid.
+export function normalizeStrictWssReportHours(value) {
+  if (value === undefined || value === null || value === '') {
+    return { valid: true, hours: Array.from({ length: 24 }, (_, hour) => hour) };
+  }
+  let source = value;
+  if (typeof source === 'string') {
+    const trimmed = source.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        source = JSON.parse(trimmed);
+      } catch (_) {
+        return { valid: false, hours: null };
+      }
+    } else {
+      source = trimmed.split(',').map(item => item.trim());
+      if (source.some(item => item === '')) return { valid: false, hours: null };
+    }
+  }
+  if (!Array.isArray(source)) return { valid: false, hours: null };
+  const hours = [];
+  for (const item of source) {
+    const hour = parseStrictWssHour(item);
+    // One corrupt entry invalidates the whole schedule: dropping it would
+    // silently change which hours the operator intended.
+    if (hour === null) return { valid: false, hours: null };
+    if (!hours.includes(hour)) hours.push(hour);
+  }
+  hours.sort((a, b) => a - b);
+  return { valid: true, hours };
+}
+
+// Strict counterpart of settings.getWssReportScheduleState with the same
+// { configured, active, mode, reason } shape plus `valid`.
+export function getStrictWssReportScheduleState(settings = {}, now = Date.now()) {
+  const invalid = {
+    configured: false,
+    active: false,
+    valid: false,
+    mode: 'disabled',
+    reason: 'wss_schedule_invalid'
+  };
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return invalid;
+  if (settings._settings_degraded === true) return { ...invalid, reason: 'wss_disabled' };
+
+  const rawEnabled = settings.wss_report_enabled;
+  const enabledKey = typeof rawEnabled === 'string' ? rawEnabled.trim().toLowerCase() : rawEnabled;
+  if (!WSS_ENABLED_TRUE.has(enabledKey) && !WSS_ENABLED_FALSE.has(enabledKey)) return invalid;
+  if (!WSS_ENABLED_TRUE.has(enabledKey)) {
+    return { configured: false, active: false, valid: true, mode: 'disabled', reason: 'wss_disabled' };
+  }
+
+  const { valid, hours } = normalizeStrictWssReportHours(settings.wss_report_hours);
+  if (!valid) return invalid;
+  if (hours.length === 0) {
+    return { configured: true, active: false, valid: true, mode: 'inactive', reason: 'wss_schedule_empty' };
+  }
+
+  const date = now instanceof Date ? now : new Date(now);
+  const safeDate = Number.isNaN(date.getTime()) ? new Date() : date;
+  const active = hours.includes(safeDate.getUTCHours());
+  return {
+    configured: true,
+    active,
+    valid: true,
+    mode: active ? 'active' : 'inactive',
+    reason: active ? 'wss_schedule_active' : 'wss_schedule_inactive'
+  };
+}
+
+// WSS may be offered to agents only when the schedule is valid and enabled.
+// A valid-but-empty hour list keeps legacy semantics (connection_mode=auto,
+// upgrade answers wss_schedule_inactive, agent falls back to HTTP); only
+// invalid values pin agents to HTTP.
+export function isStrictWssReportConfigured(settings = {}) {
+  const state = getStrictWssReportScheduleState(settings);
+  return state.valid && state.configured;
 }
 
 function isValidIpv4(host) {
@@ -319,8 +421,15 @@ export function buildAgentConfig(server, settings = null, schemaVersion = AGENT_
   }
 
   if (version >= AGENT_CONFIG_CONNECTION_MODE_SCHEMA_VERSION) {
-    const connectionMode = normalizeConnectionMode(server?.connection_mode) || CONNECTION_MODE_AUTO;
-    const wssEnabled = isWssReportConfigured(settings);
+    // A stored connection_mode that does not parse fails closed to HTTP
+    // instead of silently re-enabling WSS; only a missing/blank value keeps
+    // the legacy auto default.
+    const rawConnectionMode = server?.connection_mode;
+    const connectionMode = normalizeConnectionMode(rawConnectionMode) ||
+      (rawConnectionMode === undefined || rawConnectionMode === null || rawConnectionMode === ''
+        ? CONNECTION_MODE_AUTO
+        : CONNECTION_MODE_HTTP);
+    const wssEnabled = isStrictWssReportConfigured(settings);
     config.connection_mode = wssEnabled ? connectionMode : CONNECTION_MODE_HTTP;
     if (
       version >= AGENT_CONFIG_WSS_REPORT_INTERVAL_SCHEMA_VERSION &&

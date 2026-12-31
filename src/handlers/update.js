@@ -2,7 +2,7 @@ import { saveMetricsHistory } from '../database/schema.js';
 import { getServerDetail, clearServerDetailCache, patchServerDetailCache } from '../utils/cache.js';
 import { evaluateTrafficAlert } from '../services/notification.js';
 import { sanitizeMetrics } from '../utils/metrics.js';
-import { verifyAgentSecret, readJsonLimited, BodyTooLargeError, memoryRateLimit, memoryRatePeek, clientIp, tooManyRequestsResponse } from '../utils/security.js';
+import { verifyAgentSecret, readJsonLimited, BodyTooLargeError, memoryRateLimit, memoryRatePeek, clientIp, tooManyRequestsResponse, sha256Hex } from '../utils/security.js';
 import {
   DISK_IO_FIELD_TO_COLUMN,
   DISK_IO_METRIC_FIELDS,
@@ -12,18 +12,19 @@ import {
 } from '../utils/metrics.js';
 import { createErrorResponse, createUnauthorizedResponse, createBadRequestResponse } from '../utils/errors.js';
 import { ensureServerOptimization } from '../database/indexOptimization.js';
-import { getResourceAlertConfig, getWssReportScheduleState, isWssReportConfigured, loadSiteSettings, normalizeBooleanSetting } from '../utils/settings.js';
+import { getResourceAlertConfig, loadSiteSettings, normalizeBooleanSetting } from '../utils/settings.js';
 import { cacheLatestReportUpdate } from '../utils/latestReportCache.js';
 import {
   hasRecentFrontendRealtimeActivity,
   markFrontendRealtimeActive
 } from '../utils/realtimeBroadcastGate.js';
-import { checkWebSocketAuth, hasAppPasswordAccess } from '../middleware/auth.js';
+import { checkWebSocketAuth, verifyAppPasswordAccess } from '../middleware/auth.js';
 import {
   AGENT_CONFIG_MD5_HEADER,
   AGENT_CONFIG_SCHEMA_HEADER,
   AGENT_UA_HEADER,
   describeAgentConfig,
+  getStrictWssReportScheduleState,
   isValidTrafficCorrection,
   normalizeAgentConfigSchemaVersion,
   serializeCorrection
@@ -75,6 +76,43 @@ let flushTimer = null;
 let flushDueAt = 0;
 let resolveFlushingPromise = null;
 let frontendSubscriberSnapshot = { checkedAt: 0, count: 0 };
+// History rows are keyed by (partition, second): a second report landing in
+// the same second as the previous write would collide on the primary key
+// and be silently swallowed by saveMetricsHistory. Track the last written
+// second per server in this isolate and carry the colliding sample's
+// aggregate into the next write instead of dropping it (v82 item 19).
+// Cross-isolate / WSS-vs-HTTP collisions still need an ON CONFLICT merge in
+// saveMetricsHistory (schema.js, outside this workstream).
+const historyWriteStateByServer = new Map();
+const HISTORY_WRITE_STATE_MAX_SERVERS = 1000;
+
+export function planHistoryWrite(serverId, timestampMs) {
+  const second = Math.floor(Number(timestampMs) / 1000);
+  const state = historyWriteStateByServer.get(serverId);
+  if (!state || !Number.isFinite(second)) return { write: true, second, pendingAggregate: null };
+  if (second > state.lastSecond) {
+    return { write: true, second, pendingAggregate: state.pendingAggregate || null };
+  }
+  return { write: false, second, pendingAggregate: state.pendingAggregate || null };
+}
+
+export function recordHistoryWrite(serverId, second, pendingAggregate = null) {
+  historyWriteStateByServer.delete(serverId);
+  historyWriteStateByServer.set(serverId, {
+    lastSecond: second,
+    pendingAggregate: pendingAggregate || null
+  });
+  while (historyWriteStateByServer.size > HISTORY_WRITE_STATE_MAX_SERVERS) {
+    historyWriteStateByServer.delete(historyWriteStateByServer.keys().next().value);
+  }
+}
+
+export function deferHistoryAggregate(serverId, aggregate) {
+  const state = historyWriteStateByServer.get(serverId) || { lastSecond: 0, pendingAggregate: null };
+  state.pendingAggregate = mergeHistoryMetricAggregates(state.pendingAggregate, aggregate);
+  historyWriteStateByServer.delete(serverId);
+  historyWriteStateByServer.set(serverId, state);
+}
 
 export const SAMPLE_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
 export const SAMPLE_MAX_FUTURE_MS = 5 * 60 * 1000;
@@ -96,6 +134,76 @@ export function normalizeAgentVersion(value) {
     .trim()
     .replace(/[^0-9A-Za-z.+_-]/g, '')
     .slice(0, 64);
+}
+
+// Broadcast/history whitelist (v82 item 19): only known metric fields may
+// leave the ingest path. sanitizeMetrics() alone copies unknown fields
+// through, so a buggy/compromised agent could inject arbitrary keys (or
+// huge nested objects) into every subscriber's payload and the latest
+// replay cache. Static server fields (name/price/expire/...) are owned by
+// the servers table and are never accepted from an agent report.
+const BROADCAST_METRIC_FIELDS = Object.freeze([
+  'cpu', 'load', 'load_avg',
+  'net_in_speed', 'net_out_speed', 'net_rx', 'net_tx',
+  'net_rx_monthly', 'net_tx_monthly',
+  'processes', 'tcp_conn', 'udp_conn',
+  'ram_total', 'ram_used', 'swap_total', 'swap_used',
+  'disk_total', 'disk_used',
+  'disk_read_bps', 'disk_write_bps', 'disk_read_iops', 'disk_write_iops',
+  'disk_await_ms', 'disk_util',
+  'cpu_cores', 'cpu_info', 'gpu_info', 'arch', 'os', 'kernel_version',
+  'agent_version', 'region', 'ip_v4', 'ip_v6', 'boot_time',
+  'timestamp', 'sample_timestamp', 'last_updated',
+  'ping', 'loss',
+  'ping_ct', 'ping_cu', 'ping_cm', 'ping_bd',
+  'ping_node_1', 'ping_node_2', 'ping_node_3', 'ping_node_4',
+  'loss_ct', 'loss_cu', 'loss_cm', 'loss_bd',
+  'loss_node_1', 'loss_node_2', 'loss_node_3', 'loss_node_4'
+]);
+const BROADCAST_DISK_FIELDS = Object.freeze([
+  'read_bps', 'write_bps', 'read_iops', 'write_iops', 'await_ms', 'util'
+]);
+
+export function sanitizeBroadcastMetrics(metrics) {
+  if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) return {};
+  const picked = {};
+  for (const field of BROADCAST_METRIC_FIELDS) {
+    const value = metrics[field];
+    if (value === undefined) continue;
+    // Scalars only (gpu_info is capped by sanitizeMetrics below); nested
+    // objects/arrays under a known name are dropped, never forwarded.
+    if (value !== null && typeof value === 'object' && field !== 'gpu_info') continue;
+    picked[field] = value;
+  }
+  if (metrics.disk && typeof metrics.disk === 'object' && !Array.isArray(metrics.disk)) {
+    const disk = {};
+    for (const field of BROADCAST_DISK_FIELDS) {
+      const value = metrics.disk[field];
+      if (value === undefined || (value !== null && typeof value === 'object')) continue;
+      disk[field] = value;
+    }
+    if (Object.keys(disk).length > 0) picked.disk = disk;
+  }
+  const sanitized = sanitizeMetrics(picked);
+  // sanitizeMetrics does not bound these; a huge string under a known key
+  // must not ride through the whitelist.
+  for (const field of ['timestamp', 'sample_timestamp', 'last_updated', 'ping', 'loss']) {
+    if (sanitized[field] === undefined || sanitized[field] === null) continue;
+    const number = Number(sanitized[field]);
+    if (!Number.isFinite(number)) delete sanitized[field];
+    else sanitized[field] = field === 'loss'
+      ? Math.min(100, Math.max(0, number))
+      : Math.min(4102444800000, Math.max(0, number));
+  }
+  // Belt-and-braces size cap: whitelist + string caps bound this to ~3KB;
+  // if anything still slips through oversized, drop the free-text fields.
+  if (JSON.stringify(sanitized).length > 8192) {
+    delete sanitized.gpu_info;
+    delete sanitized.cpu_info;
+    delete sanitized.os;
+    delete sanitized.kernel_version;
+  }
+  return sanitized;
 }
 
 function logUpdateBadRequest(reason, details = {}) {
@@ -165,25 +273,56 @@ export function normalizeMetricSamples(data) {
     if (!metrics || typeof metrics !== 'object') return null;
     const ts = normalizeTimestamp(item.ts ?? item.timestamp ?? metrics.timestamp, now);
     if (!isSampleTimestampInRange(ts, now)) return null;
-    return { ts, metrics: sanitizeMetrics(metrics) };
+    return { ts, metrics: sanitizeBroadcastMetrics(metrics) };
   }).filter(Boolean);
 
   if (samples.length === 0 && data.metrics && typeof data.metrics === 'object') {
     samples.push({
       ts: normalizeTimestamp(data.metrics.timestamp, now),
-      metrics: sanitizeMetrics(data.metrics)
+      metrics: sanitizeBroadcastMetrics(data.metrics)
     });
   }
 
   samples.sort((a, b) => a.ts - b.ts);
-  return samples.slice(-UPDATE_MAX_BATCH_SAMPLES);
+  return mergeDuplicateTimestampSamples(samples).slice(-UPDATE_MAX_BATCH_SAMPLES);
+}
+
+// Exact-duplicate timestamps (retries, dual-path reports) merge into one
+// sample instead of silently dropping one: history aggregation policy
+// (avg/max) is applied across the duplicates and remaining fields take the
+// latest non-empty value. Distinct timestamps — including distinct samples
+// inside the same wall-clock second — are preserved for broadcast; the
+// second-granularity history row conflict is handled at persist time.
+export function mergeDuplicateTimestampSamples(samples = []) {
+  const merged = [];
+  for (const sample of samples) {
+    const previous = merged[merged.length - 1];
+    if (!previous || previous.ts !== sample.ts) {
+      merged.push(sample);
+      continue;
+    }
+    const combined = { ...previous.metrics };
+    for (const [field, value] of Object.entries(sample.metrics || {})) {
+      if (value !== undefined && value !== null && value !== '') combined[field] = value;
+    }
+    merged[merged.length - 1] = {
+      ts: sample.ts,
+      metrics: applyHistoryMetricAggregates(
+        combined,
+        collectHistoryMetricAggregates([previous, sample])
+      )
+    };
+  }
+  return merged;
 }
 
 export function getReportMetrics(data, latestSample) {
   const reportMetrics = data?.metrics && typeof data.metrics === 'object' ? data.metrics : null;
   if (!reportMetrics) return latestSample?.metrics || {};
+  // Top-level report metrics bypassed sample sanitization before; they feed
+  // both history and the broadcast payload, so whitelist them too.
   return {
-    ...reportMetrics,
+    ...sanitizeBroadcastMetrics(reportMetrics),
     ...(latestSample?.metrics || {})
   };
 }
@@ -326,7 +465,7 @@ export function getHistoryMetrics(data, samples, latestSample) {
 }
 
 function buildSamplePayloadForBroadcast(metrics = {}, timestamp = Date.now()) {
-  const payload = metrics && typeof metrics === 'object' ? { ...metrics } : {};
+  const payload = sanitizeBroadcastMetrics(metrics);
   BROADCAST_DELETE_FIELDS.forEach(field => delete payload[field]);
   payload.last_updated = timestamp;
   payload.sample_timestamp = timestamp;
@@ -449,7 +588,7 @@ async function getBatchFlushDelayMs(env, now = Date.now()) {
 }
 
 function buildAgentWssStateHeaders(settings = {}, now = Date.now()) {
-  const state = getWssReportScheduleState(settings, now);
+  const state = getStrictWssReportScheduleState(settings, now);
   return {
     [AGENT_WSS_MODE_HEADER]: state.mode,
     [AGENT_WSS_REASON_HEADER]: state.reason
@@ -609,28 +748,60 @@ async function handleUpdateCore(request, env, ctx, discovery, authState = null) 
   try {
     const failKey = `update-fail:${clientIp(request)}`;
     if (!memoryRatePeek(failKey, 60).allowed) return tooManyRequestsResponse(60);
+    // Auth-before-parse (v82 integration): agents that send the secret in
+    // the X-Agent-Secret header (with X-Agent-Id), or as ?id=&secret=
+    // query params (header preferred; query strings can land in logs),
+    // are verified before the body is read or any DB query runs. The
+    // legacy protocol carries the secret inside the JSON body, so for
+    // those agents parsing first is unavoidable; the residual exposure
+    // is bounded by readJsonLimited (declared-length pre-check, 512KB
+    // streaming cap with early abort) and by counting every parse/auth
+    // failure toward the per-IP failure budget above. Secret
+    // verification itself needs no DB row (per-server secrets are
+    // derived from the id), so the server lookup now happens only
+    // after authentication on every path.
+    let preAuthedId = null;
+    {
+      const url = new URL(request.url);
+      const headerSecret = request.headers.get('X-Agent-Secret');
+      const preSecret = headerSecret || url.searchParams.get('secret') || '';
+      const preId = (request.headers.get('X-Agent-Id') || url.searchParams.get('id') || '')
+        .trim().slice(0, 64);
+      if (preSecret) {
+        if (!verifyAgentSecret(env, preId, preSecret)) {
+          memoryRateLimit(failKey, 60, 60 * 1000);
+          return createUnauthorizedResponse('Invalid secret');
+        }
+        preAuthedId = preId;
+      }
+    }
     let data;
     try {
       data = await readJsonLimited(request, UPDATE_MAX_REQUEST_BYTES);
     } catch (e) {
+      memoryRateLimit(failKey, 60, 60 * 1000);
       if (e instanceof BodyTooLargeError) return createPayloadTooLargeResponse();
       return createBadRequestResponse('invalidJson');
     }
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      memoryRateLimit(failKey, 60, 60 * 1000);
       return createBadRequestResponse('invalidPayload');
     }
     const { id: requestedId, secret } = data;
     const normalizedRequestId = typeof requestedId === 'string' ? requestedId.trim().slice(0, 64) : '';
 
-    // Per-server secret needs the server row; legacy global secret is checked
-    // first so existing agents and auto-discovery keep working unchanged.
-    let serverDetail = normalizedRequestId
-      ? await getServerDetail(env.DB, normalizedRequestId, true)
-      : null;
-    if (!verifyAgentSecret(env, serverDetail?.id || normalizedRequestId, secret)) {
+    // A valid pre-auth credential covers this report only for the same
+    // server id; a body secret, when present, must still verify.
+    const preAuthCovers = preAuthedId !== null && preAuthedId === normalizedRequestId &&
+      (secret === undefined || secret === null || secret === '' ||
+        verifyAgentSecret(env, normalizedRequestId, secret));
+    if (!preAuthCovers && !verifyAgentSecret(env, normalizedRequestId, secret)) {
       memoryRateLimit(failKey, 60, 60 * 1000);
       return createUnauthorizedResponse('Invalid secret');
     }
+    let serverDetail = normalizedRequestId
+      ? await getServerDetail(env.DB, normalizedRequestId, true)
+      : null;
     if (authState) authState.ok = true;
 
     let regionCode = request.cf?.country || request.headers?.get('cf-ipcountry') || '';
@@ -753,16 +924,27 @@ async function handleUpdateCore(request, env, ctx, discovery, authState = null) 
     const latestMetrics = getReportMetrics(data, latestSample);
     // 探针没探到公网 IP（ip_v4/ip_v6 均为空或 "0"）时，用本次连接的来源 IP 补位，
     // 按地址族写入对应字段；只作用于落库的指标，广播 payload 本就不含 ip 字段。
-    const historyMetrics = applyRequestIpFallback(getHistoryMetrics(data, samples, latestSample), request);
-    await saveMetricsHistory(
-      env.DB,
-      id,
-      historyPartitionId,
-      historyMetrics,
-      regionCode,
-      latestSample.ts,
-      agentVersion
-    );
+    const historyPlan = planHistoryWrite(id, latestSample.ts);
+    let historyMetrics = applyRequestIpFallback(getHistoryMetrics(data, samples, latestSample), request);
+    if (historyPlan.write) {
+      if (historyPlan.pendingAggregate) {
+        historyMetrics = applyHistoryMetricAggregates(historyMetrics, historyPlan.pendingAggregate);
+      }
+      await saveMetricsHistory(
+        env.DB,
+        id,
+        historyPartitionId,
+        historyMetrics,
+        regionCode,
+        latestSample.ts,
+        agentVersion
+      );
+      recordHistoryWrite(id, historyPlan.second);
+    } else {
+      // Same-second (or out-of-order) duplicate: do not attempt a colliding
+      // insert; merge this report's aggregate into the next history write.
+      deferHistoryAggregate(id, collectHistoryMetricAggregates(samples));
+    }
 
     const broadcastSamples = toBroadcastSamples(id, samples, regionCode, agentVersion, latestMetrics);
     cacheLatestReportUpdate(id, broadcastSamples, Date.now());
@@ -851,6 +1033,11 @@ async function forwardWebSocketUpgrade(request, env, internalPath, logPrefix, ex
     const realOrigin = new URL(request.url).origin;
     const headers = new Headers(request.headers);
     headers.set('X-Real-Origin', realOrigin);
+    // Internal trust headers are set only by this Worker; never let a client
+    // spoof private visibility / auth epoch / client IP into the DO.
+    for (const name of [...headers.keys()]) {
+      if (name.toLowerCase().startsWith('x-cfsm-ws-')) headers.delete(name);
+    }
     for (const [k, v] of Object.entries(extraHeaders)) headers.set(k, v);
     headers.delete('X-App-Password');
     if (request.cf?.country && !headers.get('cf-ipcountry')) {
@@ -871,10 +1058,31 @@ async function forwardWebSocketUpgrade(request, env, internalPath, logPrefix, ex
   }
 }
 
+// Reconnect-storm guard at the edge (v82 item 9): per-IP upgrade rate in
+// this isolate, complemented by per-IP concurrency + rate caps inside the
+// DO (the single global object sees every socket). 429 carries Retry-After
+// for non-browser clients; browsers cannot read it on a failed WS upgrade,
+// so the frontend should also back off with jitter on close code 1013/429.
+const WS_UPGRADE_RATE_WINDOW_MS = 60 * 1000;
+const FRONTEND_WS_UPGRADES_PER_IP_PER_MINUTE = 60;
+const AGENT_WS_UPGRADES_PER_IP_PER_MINUTE = 30;
+
+function checkWsUpgradeRate(kind, request, limit) {
+  const rate = memoryRateLimit(
+    `ws-upgrade:${kind}:${clientIp(request)}`,
+    limit,
+    WS_UPGRADE_RATE_WINDOW_MS
+  );
+  return rate.allowed ? null : tooManyRequestsResponse(rate.retryAfterSeconds);
+}
+
 export async function handleWebSocketUpgrade(request, env) {
+  const rateLimited = checkWsUpgradeRate('frontend', request, FRONTEND_WS_UPGRADES_PER_IP_PER_MINUTE);
+  if (rateLimited) return rateLimited;
   const settings = await loadSiteSettings(env.DB, { forceRefresh: true });
-  const canViewPrivate = await checkWebSocketAuth(request, env, settings)
-    || hasAppPasswordAccess(request, settings);
+  const jwtAuthed = await checkWebSocketAuth(request, env, settings);
+  const appAuthed = !jwtAuthed && await verifyAppPasswordAccess(request, settings);
+  const canViewPrivate = jwtAuthed || appAuthed;
   const authorized = settings?.is_public === 'true' || canViewPrivate;
   if (!authorized) {
     return new Response(JSON.stringify({ error: 'Unauthorized', code: 401 }), {
@@ -892,9 +1100,26 @@ export async function handleWebSocketUpgrade(request, env) {
       });
     }
   }
+  // Auth epoch lets the DO revoke established sockets when credentials
+  // rotate (v82 item 13): JWT sockets bind to token_version, app-password
+  // sockets to a hash fingerprint of the current app password (never the
+  // password itself). show_* flags seed the DO's public projection.
+  const authKind = jwtAuthed ? 'jwt' : (appAuthed ? 'app' : 'public');
+  const authEpoch = jwtAuthed
+    ? String(settings?.token_version ?? '1')
+    : (appAuthed ? sha256Hex(String(settings?.app_password ?? '')).slice(0, 32) : '');
+  const showFlags = [
+    settings?.show_price === 'true' ? '1' : '0',
+    settings?.show_expire === 'true' ? '1' : '0',
+    settings?.show_tf === 'true' ? '1' : '0',
+    settings?.show_three_net_details === 'true' ? '1' : '0'
+  ].join('');
   const response = await forwardWebSocketUpgrade(request, env, '/ws', '[ws]', {
     'X-CFSM-WS-Private': canViewPrivate ? '1' : '0',
-    'X-CFSM-WS-Ip': clientIp(request)
+    'X-CFSM-WS-Ip': clientIp(request),
+    'X-CFSM-WS-Auth-Kind': authKind,
+    'X-CFSM-WS-Auth-Epoch': authEpoch,
+    'X-CFSM-WS-Show': showFlags
   });
   if (response?.status === 101) {
     markFrontendRealtimeActive();
@@ -903,13 +1128,17 @@ export async function handleWebSocketUpgrade(request, env) {
 }
 
 export async function handleUpdateWebSocketUpgrade(request, env) {
+  const rateLimited = checkWsUpgradeRate('agent', request, AGENT_WS_UPGRADES_PER_IP_PER_MINUTE);
+  if (rateLimited) return rateLimited;
   const settings = await loadSiteSettings(env.DB);
-  if (!isWssReportConfigured(settings)) {
+  const scheduleState = getStrictWssReportScheduleState(settings);
+  if (!scheduleState.configured) {
     return createAgentWssDisabledResponse();
   }
-  const scheduleState = getWssReportScheduleState(settings);
   if (!scheduleState.active) {
     return createAgentWssScheduleInactiveResponse(settings);
   }
-  return forwardWebSocketUpgrade(request, env, '/update', '[update-ws]');
+  return forwardWebSocketUpgrade(request, env, '/update', '[update-ws]', {
+    'X-CFSM-WS-Ip': clientIp(request)
+  });
 }

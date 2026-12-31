@@ -1,4 +1,5 @@
-import { http } from './http'
+import { http, purgeLegacyJwt, setAdminSessionHint } from './http'
+import { promptCurrentPassword, sensitiveSettingsChanged } from './reauth.js'
 import { getApiBases, getWsBase, hasMultipleApiBases, getTitle } from './config'
 import { DEFAULT_SITE_TITLE, FRONTEND_WS_TIMEOUT_MINUTES_MAX, LATENCY_WINDOW, STORAGE } from './constants'
 import { ref } from 'vue'
@@ -17,6 +18,23 @@ export const normalizeLiveSocketTimeoutMinutes = (value) => {
     : 0
 }
 
+// v82 item 9: exponential backoff with full jitter. `attempt` is the
+// consecutive-failure count (1-based); delay is uniform in
+// [base/2, base] where base doubles per failure up to the cap, so a
+// fleet of tabs does not reconnect in lockstep after an outage.
+export const reconnectDelayMs = (attempt, random = Math.random) => {
+  const base = Math.min(
+    TIME.RECONNECT_INITIAL_DELAY_MS * 2 ** Math.max(0, attempt - 1),
+    TIME.RECONNECT_MAX_DELAY_MS
+  )
+  return Math.round(base / 2 + random() * (base / 2))
+}
+// A socket must stay open this long (or deliver messages) before the
+// failure counter resets: open-then-immediately-close is a failure,
+// not a success that refills the reconnect budget.
+export const WS_STABLE_MS = 20000
+export const WS_STABLE_MESSAGES = 2
+
 export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverIds = []) => {
   const { onUpdate, onStatus, onMessage, onTimeout } = handlers
   const timeoutMinutes = normalizeLiveSocketTimeoutMinutes(handlers.timeoutMinutes)
@@ -26,8 +44,9 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
   let ws = null
   let manualClose = false
   let reconnectTimer = null
-  let reconnectDelay = TIME.RECONNECT_INITIAL_DELAY_MS
   let reconnectAttempts = 0
+  let stableTimer = null
+  let messagesSinceOpen = 0
   let connectionLifetimeTimer = null
   const MAX_REPLAY_DELAY = 120000
   let isConnected = false
@@ -48,19 +67,10 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
     return getWsBase()
   }
 
-  const getJwtToken = () => {
-    try {
-      return localStorage.getItem(STORAGE.JWT_TOKEN) || ''
-    } catch (_) {
-      return ''
-    }
-  }
-
-  const isSameHostWebSocket = (url) => {
-    if (typeof window === 'undefined' || !window.location) return false
-    return url.host === window.location.host
-  }
-
+  // v82: no token in the WS URL. Same-host sockets carry the HttpOnly
+  // auth cookie automatically; a token in the query string would leak
+  // into logs/history. (Cross-host multi-site sockets rely on the
+  // backend cookie being issued for that host / SameSite=None.)
   const setStatus = (connected, reason) => {
     isConnected = connected
     if (typeof onStatus === 'function') {
@@ -152,14 +162,11 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
     try {
       const url = new URL(`${getWsBaseByIndex(apiIndex)}/api/ws`)
       url.searchParams.set('subscribe', scope)
-      const token = getJwtToken()
-      if (token && !isSameHostWebSocket(url)) {
-        url.searchParams.set('token', token)
-      }
       socket = new WebSocket(url.toString())
       ws = socket
     } catch (e) {
       setStatus(false, 'WebSocket not supported')
+      scheduleReconnect()
       return
     }
 
@@ -168,8 +175,16 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
         try { socket.close() } catch (_) {}
         return
       }
-      reconnectDelay = TIME.RECONNECT_INITIAL_DELAY_MS
-      reconnectAttempts = 0
+      messagesSinceOpen = 0
+      clearStableTimer()
+      // Only a recovering connection needs the stability proof;
+      // a first-ever open already has a zero failure count.
+      if (reconnectAttempts > 0) {
+        stableTimer = setTimeout(() => {
+          stableTimer = null
+          if (socket === ws && !manualClose) reconnectAttempts = 0
+        }, WS_STABLE_MS)
+      }
       try {
         socket.send(JSON.stringify({
           type: 'subscribe',
@@ -200,6 +215,8 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
         msg = typeof event.data === 'string' ? JSON.parse(event.data) : null
       } catch (_) { return }
       if (!msg) return
+      messagesSinceOpen++
+      if (messagesSinceOpen >= WS_STABLE_MESSAGES) reconnectAttempts = 0
 
       if (shouldReplay && msg.type === 'batchUpdate') {
         replayBatch(msg)
@@ -210,6 +227,7 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
     socket.addEventListener('close', (event) => {
       if (socket !== ws) return
       ws = null
+      clearStableTimer()
       clearConnectionLifetimeTimer()
       setStatus(false, event.reason || 'disconnected')
       scheduleReconnect()
@@ -223,23 +241,31 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
     })
   }
 
+  const clearStableTimer = () => {
+    if (!stableTimer) return
+    clearTimeout(stableTimer)
+    stableTimer = null
+  }
+
   const scheduleReconnect = () => {
     if (manualClose) return
     if (reconnectTimer) return
-    if (reconnectAttempts >= TIME.MAX_RECONNECT_ATTEMPTS) {
-      // Callers watch this reason to start HTTP polling fallback.
+    // Every close that was not a proven-stable connection counts
+    // against the budget, including open-then-close flapping.
+    reconnectAttempts++
+    if (reconnectAttempts > TIME.MAX_RECONNECT_ATTEMPTS) {
+      // Budget exhausted: callers watch this reason to start the
+      // HTTP polling fallback instead of hammering the socket.
       setStatus(false, 'max reconnect attempts reached')
       return
     }
     const generation = connectionGeneration
-    const delay = reconnectDelay
-    reconnectDelay = Math.min(reconnectDelay * 2, TIME.RECONNECT_MAX_DELAY_MS)
+    const delay = reconnectDelayMs(reconnectAttempts)
     // Single tracked timer: close()/reconnect() during the backoff
     // must not leave an untracked connect() behind (leaked socket).
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
       if (manualClose || generation !== connectionGeneration) return
-      reconnectAttempts++
       connect()
     }, delay)
   }
@@ -251,6 +277,7 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
       manualClose = true
       connectionGeneration++
       reconnectAttempts = TIME.MAX_RECONNECT_ATTEMPTS
+      clearStableTimer()
       clearReplayTimers()
       clearConnectionLifetimeTimer()
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
@@ -261,6 +288,7 @@ export const createLiveSocket = (subscribe, handlers = {}, apiIndex = 0, serverI
       manualClose = false
       connectionGeneration++
       reconnectAttempts = 0
+      clearStableTimer()
       clearReplayTimers()
       clearConnectionLifetimeTimer()
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
@@ -292,6 +320,8 @@ export const formatBytes = (bytes) => {
   return parseFloat((bytes / Math.pow(k, safeIndex)).toFixed(1)) + ' ' + sizes[safeIndex]
 }
 
+// Online口径 (v82 item 23, unified with koala.js): report_timestamp
+// wins over last_updated, threshold TIME.ONLINE_THRESHOLD_MS (180s).
 export const isServerOnline = (server, now = Date.now()) => {
   const lastUpdated = normalizeTimestamp(server?.report_timestamp ?? server?.last_updated)
   if (!lastUpdated) return false
@@ -316,6 +346,8 @@ export const fetchServersAll = async () => {
 }
 
 const createEmptyMergedData = () => ({
+  successfulSites: 0,
+  failedSites: 0,
   servers: [],
   latestReportUpdates: [],
   stats: { total: 0, online: 0, offline: 0, globalNetRx: 0, globalNetTx: 0, globalSpeedIn: 0, globalSpeedOut: 0 },
@@ -335,7 +367,8 @@ const createEmptyMergedData = () => ({
 })
 
 const mergeSiteResult = (mergedData, { data, error, baseUrl }, multiSite, localTitle) => {
-  if (error || !data) return
+  if (error || !data) { mergedData.failedSites++; return }
+  mergedData.successfulSites++
 
   const rawServers = Array.isArray(data.servers)
     ? data.servers
@@ -416,9 +449,26 @@ export const fetchAllHistory = async (id, hours, apiIndex = 0) => {
   return Array.isArray(result.data) ? result.data : []
 }
 
-export const adminApi = async (data, apiIndex = 0) => {
-  const result = await http.postByIndex('/admin/api', data, apiIndex)
-  return result
+// Sensitive admin actions require re-auth (current_password) on top
+// of the cookie session. Callers that diffed settings themselves pass
+// { reauth: true/false }; otherwise a heuristic applies: writing
+// sensitive settings (incl. theme_url) or importing settings prompts.
+const needsReauth = (data, options) => {
+  if (options && typeof options.reauth === 'boolean') return options.reauth
+  if (!data || typeof data !== 'object') return false
+  if (data.action === 'save_settings') return sensitiveSettingsChanged(null, data.settings)
+  if (data.action === 'import_servers') return !!(data.settings && Object.keys(data.settings).length)
+  return false
+}
+
+export const adminApi = async (data, apiIndex = 0, options = {}) => {
+  let payload = data
+  if (needsReauth(data, options)) {
+    const currentPassword = await promptCurrentPassword()
+    if (!currentPassword) return { error: 'reauthCancelled', status: 0, cancelled: true }
+    payload = { ...data, current_password: currentPassword }
+  }
+  return http.postByIndex('/admin/api', payload, apiIndex)
 }
 
 export const login = async (username, password, turnstileToken = '', apiIndex = 0) => {
@@ -426,15 +476,17 @@ export const login = async (username, password, turnstileToken = '', apiIndex = 
     localStorage.setItem(STORAGE.TURNSTILE_TOKEN, turnstileToken)
   }
   const result = await http.postByIndex('/admin/api', { action: 'login', username, password }, apiIndex, { autoRedirect: false })
-  
-  if (!result.error && result.data && result.data.token) {
-    localStorage.setItem(STORAGE.JWT_TOKEN, result.data.token)
-  }
+
+  // Backend sets the HttpOnly session cookie; any token in the body
+  // is deliberately not stored (v82 item 6).
+  purgeLegacyJwt()
+  if (!result.error) setAdminSessionHint(true)
   return result
 }
 
 export const logout = () => {
-  localStorage.removeItem(STORAGE.JWT_TOKEN)
+  purgeLegacyJwt()
+  setAdminSessionHint(false)
 }
 
 export const fetchConfig = async (apiIndex = 0) => {
@@ -449,7 +501,9 @@ export const fetchConfig = async (apiIndex = 0) => {
 }
 
 export const upgradeDatabase = async (apiIndex = 0) => {
-  const result = await http.postByIndex('/updateDatabase', {}, apiIndex, { autoRedirect: false })
+  const currentPassword = await promptCurrentPassword()
+  if (!currentPassword) return { success: false, error: 'reauthCancelled', cancelled: true }
+  const result = await http.postByIndex('/updateDatabase', { current_password: currentPassword }, apiIndex, { autoRedirect: false })
   if (result.error) {
     if (result.status === 401) {
       return { success: false, error: 'Unauthorized' }
@@ -460,7 +514,9 @@ export const upgradeDatabase = async (apiIndex = 0) => {
 }
 
 export const clearHistory = async (apiIndex = 0) => {
-  const result = await http.postByIndex('/clearHistory', {}, apiIndex, { autoRedirect: false })
+  const currentPassword = await promptCurrentPassword()
+  if (!currentPassword) return { success: false, error: 'reauthCancelled', cancelled: true }
+  const result = await http.postByIndex('/clearHistory', { current_password: currentPassword }, apiIndex, { autoRedirect: false })
   if (result.error) {
     if (result.status === 401) {
       return { success: false, error: 'Unauthorized' }

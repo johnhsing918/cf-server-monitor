@@ -27,6 +27,10 @@
       </div>
     </div>
 
+    <div v-if="dataStale" class="koala-stale-banner" role="status">
+      ⚠ {{ trans.staleData }}<span v-if="staleAgeSeconds !== null"> · {{ staleAgeSeconds }}{{ trans.staleAgeSuffix }}</span>
+    </div>
+
     <div class="host-card">
       <div class="host-card-header">
         <div class="host-name">
@@ -566,6 +570,13 @@ const timeOptions = computed(() => {
 
 const detailNow = ref(Date.now())
 const isOnline = computed(() => isServerOnline(server.value, detailNow.value))
+// Stale-on-error (v82 item 8): failed refresh keeps last data and
+// labels its age; lastUpdateText only moves on real new data.
+const lastSuccessAt = ref(0)
+const dataStale = ref(false)
+const staleAgeSeconds = computed(() => lastSuccessAt.value
+  ? Math.max(0, Math.round((detailNow.value - lastSuccessAt.value) / 1000))
+  : null)
 
 const cpuPercent = computed(() => (parseFloat(server.value.cpu) || 0).toFixed(1))
 
@@ -812,10 +823,22 @@ const parseLoadAvg = (loadAvgStr) => {
   return [load1, load5, load15]
 }
 
-const isLossValid = (value) => !isDisabledProbeMetric(value) && value !== null && value !== undefined && value !== '' && !Number.isNaN(parseFloat(value))
+// History sentinels (v82 item 23): ping 0 / >=9999-style / >2000 and
+// loss outside [0,100] are timeout/disabled markers, never samples:
+// excluded from charts and averages (gap, not a fabricated point).
+const isPingValid = (value) => {
+  if (isDisabledProbeMetric(value) || value === null || value === undefined || value === '') return false
+  const v = parseFloat(value)
+  return Number.isFinite(v) && v > 0 && v <= 2000
+}
+const isLossValid = (value) => {
+  if (isDisabledProbeMetric(value) || value === null || value === undefined || value === '') return false
+  const v = parseFloat(value)
+  return Number.isFinite(v) && v >= 0 && v <= 100
+}
 const formatLoss = (value) => isLossValid(value) ? `${Math.max(0, Math.min(100, parseFloat(value))).toFixed(0)}%` : ''
 const hasLossData = computed(() => visibleLossFields.value.length > 0)
-const formatPing = (value) => (value === null || value === undefined || value === '' || value === 'null') ? 'Timeout' : `${value}ms`
+const formatPing = (value) => isPingValid(value) ? `${value}ms` : 'Timeout'
 
 const parseBootTimeToMs = (bootTime) => {
   if (!bootTime) return null
@@ -1407,26 +1430,17 @@ const loadAllHistory = async (hours) => {
       updateChartDataset(charts.net, 1, allData, fieldAccessor('net_out_speed', true))
       updateChartDataset(charts.conn, 0, allData, fieldAccessor('tcp_conn', true))
       updateChartDataset(charts.conn, 1, allData, fieldAccessor('udp_conn', true))
-      updateChartDataset(charts.ping, 0, allData, fieldAccessor('ping_ct', true))
-      updateChartDataset(charts.ping, 1, allData, fieldAccessor('ping_cu', true))
-      updateChartDataset(charts.ping, 2, allData, fieldAccessor('ping_cm', true))
-      updateChartDataset(charts.ping, 3, allData, fieldAccessor('ping_bd', true))
-      updateChartDataset(charts.ping, 4, allData, fieldAccessor('ping_node_1', true))
-      updateChartDataset(charts.ping, 5, allData, fieldAccessor('ping_node_2', true))
-      updateChartDataset(charts.ping, 6, allData, fieldAccessor('ping_node_3', true))
-      updateChartDataset(charts.ping, 7, allData, fieldAccessor('ping_node_4', true))
-      updateChartDataset(charts.loss, 0, allData, fieldAccessor('loss_ct', true))
-      updateChartDataset(charts.loss, 1, allData, fieldAccessor('loss_cu', true))
-      updateChartDataset(charts.loss, 2, allData, fieldAccessor('loss_cm', true))
-      updateChartDataset(charts.loss, 3, allData, fieldAccessor('loss_bd', true))
-      updateChartDataset(charts.loss, 4, allData, fieldAccessor('loss_node_1', true))
-      updateChartDataset(charts.loss, 5, allData, fieldAccessor('loss_node_2', true))
-      updateChartDataset(charts.loss, 6, allData, fieldAccessor('loss_node_3', true))
-      updateChartDataset(charts.loss, 7, allData, fieldAccessor('loss_node_4', true))
+      const pingAccessor = (field) => (d) => isPingValid(d[field]) ? parseFloat(d[field]) : null
+      const lossAccessor = (field) => (d) => isLossValid(d[field]) ? parseFloat(d[field]) : null
+      PING_FIELD_DEFS.forEach((item) => {
+        updateChartDataset(charts.ping, item.datasetIndex, allData, pingAccessor(item.field))
+        updateChartDataset(charts.loss, item.datasetIndex, allData, lossAccessor(item.lossField))
+      })
       updateLoadChart(charts.load, allData)
 
-      const avg = (arr, field, skipZero = true) => {
-        const vals = arr.map(d => parseFloat(d[field])).filter(v => !isNaN(v) && (skipZero ? v !== 0 : true))
+      const avg = (arr, field, isPing = true) => {
+        const valid = isPing ? isPingValid : isLossValid
+        const vals = arr.filter(d => valid(d[field])).map(d => parseFloat(d[field]))
         return vals.length ? Math.round(vals.reduce((s, v) => s + v, 0) / vals.length) : null
       }
       avgPingCt.value = avg(allData, 'ping_ct')
@@ -1509,8 +1523,7 @@ const appendDataToChart = (chart, datasetIndex, timestamp, value, isPing = false
 
   let yVal
   if (isPing) {
-    const val = parseFloat(value)
-    yVal = (val > 0) ? val : null
+    yVal = isPingValid(value) ? parseFloat(value) : null
   } else if (emptyAsNull && !isLossValid(value)) {
     yVal = null
   } else {
@@ -1756,9 +1769,13 @@ const fetchCurrentStatus = async (incomingData, options = {}) => {
     let data = incomingData
     if (!data) {
       data = await fetchServerDetail(serverId, apiIndex.value)
-      if (!data) return
+      if (!data) { dataStale.value = true; return }
     }
-    if (!data) return
+    if (!data) { dataStale.value = true; return }
+    if (!incomingData) {
+      lastSuccessAt.value = Date.now()
+      dataStale.value = false
+    }
 
     if (incomingData) {
       const newServer = { ...server.value }
@@ -1792,6 +1809,7 @@ const fetchCurrentStatus = async (incomingData, options = {}) => {
     }
     return data
   } catch (e) {
+    dataStale.value = true
     console.error('[ERROR] Update status failed:', e)
     return null
   }
@@ -1881,6 +1899,8 @@ const continueLiveConnection = () => {
 
 const handleLiveMessage = (msg) => {
   if (!msg || msg.type !== 'batchUpdate') return
+  lastSuccessAt.value = Date.now()
+  dataStale.value = false
   const updates = Array.isArray(msg.updates) ? msg.updates : []
   const matchedUpdates = updates.filter(update => update && String(update.serverId) === String(serverId))
   if (matchedUpdates.length === 0) return

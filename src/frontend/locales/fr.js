@@ -50,6 +50,8 @@ export default {
   continueConnection: 'Continuer',
   online: 'En ligne',
   offline: 'Hors ligne',
+  staleData: 'Données périmées ; dernier contenu récupéré affiché',
+  staleAgeSuffix: 's',
   noServer: 'Aucun serveur disponible. Ouvrez l’',
   noServerSuffix: '.',
   backToAdmin: 'Administration',

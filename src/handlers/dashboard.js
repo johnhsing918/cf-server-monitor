@@ -1,4 +1,4 @@
-import { checkAuth, hasAppPasswordAccess, simpleAuthResponse } from '../middleware/auth.js';
+import { checkAuth, verifyAppPasswordAccess, simpleAuthResponse } from '../middleware/auth.js';
 import { getDashboardLatencyHistory, getLatestMetrics, getLatestMetricsForAllServers } from '../database/schema.js';
 import { getAllServers, getServerDetail } from '../utils/cache.js';
 import { mergeMetricsIntoServer, coerceNumericMetricFields } from '../utils/metrics.js';
@@ -68,6 +68,24 @@ const PUBLIC_SERVER_FIELDS = ['id','name','server_group','region','tags','price'
   'loss_ct','loss_cu','loss_cm','loss_bd','loss_node_1','loss_node_2','loss_node_3','loss_node_4'];
 const PUBLIC_SAMPLE_FIELDS = new Set(PUBLIC_SERVER_FIELDS);
 
+// Unified show_* projection (#11): REST list/detail, latest-report samples
+// and history rows all pass through here so a hidden category cannot leak
+// via whichever endpoint forgot to strip it.
+export function projectShowFields(item, sys = {}, canViewPrivate = false) {
+  if (!item || typeof item !== 'object' || canViewPrivate) return item;
+  if (sys.show_price !== 'true') { delete item.price; delete item.currency; delete item.billing_cycle; }
+  if (sys.show_expire !== 'true') delete item.expire_date;
+  if (sys.show_tf !== 'true') {
+    delete item.traffic_limit; delete item.traffic_calc_type; delete item.reset_day;
+    delete item.net_rx_monthly; delete item.net_tx_monthly;
+  }
+  if (sys.show_three_net_details !== 'true') {
+    for (const f of PROBE_FIELDS) { delete item[`ping_${f}`]; delete item[`loss_${f}`]; }
+    delete item.ping; delete item.loss;
+  }
+  return item;
+}
+
 function withoutPrivateServerFields(server, sys = {}, canViewPrivate = false) {
   const item = {};
   for (const field of PUBLIC_SERVER_FIELDS) {
@@ -75,20 +93,7 @@ function withoutPrivateServerFields(server, sys = {}, canViewPrivate = false) {
   }
   const bt = Number(item.boot_time || 0);
   if (bt > 0) item.boot_time = String(Math.floor(bt / 60000) * 60000);
-  if (!canViewPrivate) {
-    // show_* are enforced server-side, not just hidden in the UI.
-    if (sys.show_price !== 'true') { delete item.price; delete item.currency; delete item.billing_cycle; }
-    if (sys.show_expire !== 'true') delete item.expire_date;
-    if (sys.show_tf !== 'true') {
-      delete item.traffic_limit; delete item.traffic_calc_type; delete item.reset_day;
-      delete item.net_rx_monthly; delete item.net_tx_monthly;
-    }
-    if (sys.show_three_net_details !== 'true') {
-      for (const f of PROBE_FIELDS) { delete item[`ping_${f}`]; delete item[`loss_${f}`]; }
-      delete item.ping; delete item.loss;
-    }
-  }
-  return normalizePublicIpFields(item);
+  return normalizePublicIpFields(projectShowFields(item, sys, canViewPrivate));
 }
 function fixTimestamp(server){
   const lu=Number(server.last_updated||0);
@@ -96,7 +101,7 @@ function fixTimestamp(server){
   return server;
 }
 
-function normalizeLatestReportSample(sample) {
+function normalizeLatestReportSample(sample, sys = {}, canViewPrivate = false) {
   if (!sample || typeof sample !== 'object') return null;
   const data = sample?.data || sample?.payload || sample?.metrics;
   if (!data || typeof data !== 'object') return null;
@@ -105,16 +110,16 @@ function normalizeLatestReportSample(sample) {
   for (const [key, value] of Object.entries(data)) {
     if (PUBLIC_SAMPLE_FIELDS.has(key) || key === 'sample_timestamp') picked[key] = value;
   }
-  const publicData = coerceNumericMetricFields(normalizePublicIpFields(picked, false));
+  const publicData = coerceNumericMetricFields(normalizePublicIpFields(projectShowFields(picked, sys, canViewPrivate), false));
   const ts = sample.ts ?? sample.timestamp;
   return ts === undefined ? { data: publicData } : { ts, data: publicData };
 }
 
-function normalizeLatestReportUpdate(update) {
+function normalizeLatestReportUpdate(update, sys = {}, canViewPrivate = false) {
   if (!update || !Array.isArray(update.samples)) return null;
 
   const samples = update.samples.slice(-8) // v80 #4 cap align main/backup
-    .map(normalizeLatestReportSample)
+    .map(sample => normalizeLatestReportSample(sample, sys, canViewPrivate))
     .filter(Boolean);
   if (samples.length === 0) return null;
 
@@ -132,7 +137,7 @@ function attachLatencyHistoryToServers(servers, latencyHistory) {
   }
 }
 
-async function getDurableRealtimeState(env, serverIds) {
+async function getDurableRealtimeState(env, serverIds, canViewPrivate = false) {
   const empty = { latestReportUpdates: [] };
   if (!env.METRICS_BROADCASTER || !Array.isArray(serverIds) || serverIds.length === 0) return empty;
 
@@ -146,7 +151,7 @@ async function getDurableRealtimeState(env, serverIds) {
       const response = await stub.fetch('http://internal/latest-report-updates', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ serverIds: chunk })
+        body: JSON.stringify({ serverIds: chunk, canViewPrivate: canViewPrivate === true })
       });
       if (!response.ok) continue;
       const data = await response.json();
@@ -160,7 +165,7 @@ async function getDurableRealtimeState(env, serverIds) {
   }
 }
 
-function mergeLatestReportUpdates(serverIds, durableUpdates, workerUpdates) {
+function mergeLatestReportUpdates(serverIds, durableUpdates, workerUpdates, sys = {}, canViewPrivate = false) {
   const merged = new Map();
 
   for (const update of durableUpdates) {
@@ -184,11 +189,11 @@ function mergeLatestReportUpdates(serverIds, durableUpdates, workerUpdates) {
     .map(update => normalizeLatestReportUpdate({
       ...update,
       reportAgeMs: Math.max(0, now - Number(update.reportTs || now))
-    }))
+    }, sys, canViewPrivate))
     .filter(Boolean);
 }
 
-async function getRealtimeStateForServers(env, serverIds) {
+async function getRealtimeStateForServers(env, serverIds, sys = {}, canViewPrivate = false) {
   const normalizedServerIds = Array.from(new Set(
     (Array.isArray(serverIds) ? serverIds : [])
       .map(serverId => String(serverId || '').trim())
@@ -198,7 +203,7 @@ async function getRealtimeStateForServers(env, serverIds) {
     return { latestReportUpdates: [] };
   }
 
-  const durableState = await getDurableRealtimeState(env, normalizedServerIds);
+  const durableState = await getDurableRealtimeState(env, normalizedServerIds, canViewPrivate);
   const durableLatestReportUpdates = durableState.latestReportUpdates;
 
   // DO 命中后反向预热当前 Worker isolate，降低随后 DO 休眠造成的空缓存概率。
@@ -210,7 +215,9 @@ async function getRealtimeStateForServers(env, serverIds) {
     latestReportUpdates: mergeLatestReportUpdates(
       normalizedServerIds,
       durableLatestReportUpdates,
-      getWorkerLatestReportUpdates(normalizedServerIds)
+      getWorkerLatestReportUpdates(normalizedServerIds),
+      sys,
+      canViewPrivate
     )
   };
 }
@@ -218,7 +225,7 @@ async function getRealtimeStateForServers(env, serverIds) {
 export async function handleServerAPI(request, env, sys) {
   const isLoggedIn = await checkAuth(request, env, sys);
   // App 口令只放宽可见范围（私有站点、隐藏服务器），与登录态等价，不涉及管理操作。
-  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys);
+  const canViewPrivate = isLoggedIn || await verifyAppPasswordAccess(request, sys);
   
   if (sys.is_public !== 'true' && !canViewPrivate) {
     return simpleAuthResponse();
@@ -235,7 +242,7 @@ export async function handleServerAPI(request, env, sys) {
   
   const [latestMetrics, realtimeState] = await Promise.all([
     getLatestMetrics(env.DB, id, server),
-    getRealtimeStateForServers(env, [id])
+    getRealtimeStateForServers(env, [id], sys, canViewPrivate)
   ]);
   mergeMetricsIntoServer(server, latestMetrics);
   server.latestReportUpdates = realtimeState.latestReportUpdates;
@@ -247,12 +254,15 @@ export async function handleServerAPI(request, env, sys) {
     show_three_net_details: sys.show_three_net_details === 'true'
   };
   
-  return createSuccessResponse(omitNullLossProbeFields(fixTimestamp(withoutPrivateServerFields(server, sys, canViewPrivate))));
+  const detail = omitNullLossProbeFields(fixTimestamp(withoutPrivateServerFields(server, sys, canViewPrivate)));
+  detail.latestReportUpdates = realtimeState.latestReportUpdates;
+  detail.sysConfig = server.sysConfig;
+  return createSuccessResponse(detail);
 }
 
 export async function handleServersAPI(request, env, sys) {
   const isLoggedIn = await checkAuth(request, env, sys);
-  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys);
+  const canViewPrivate = isLoggedIn || await verifyAppPasswordAccess(request, sys);
   
   if (sys.is_public !== 'true' && !canViewPrivate) {
     return simpleAuthResponse();
@@ -266,7 +276,7 @@ export async function handleServersAPI(request, env, sys) {
   const serverIds = results.map(server => server.id).filter(Boolean);
   const [latestMetricsMap, realtimeState, latencyHistory] = await Promise.all([
     getLatestMetricsForAllServers(env.DB),
-    getRealtimeStateForServers(env, serverIds),
+    getRealtimeStateForServers(env, serverIds, sys, canViewPrivate),
     shouldIncludeLatencyHistory
       // rawServers carries history_partition_id (stripped from public results
       // by the allowlist); latency history needs it to locate the partition.

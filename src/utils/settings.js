@@ -5,6 +5,12 @@ import {
 } from './config.js';
 import { normalizePct } from './traffic.js';
 import {
+  decryptSecretValue,
+  encryptSecretValue,
+  isEncryptedSecret,
+  setLegacyAgentSecretEnabled
+} from './security.js';
+import {
   AUTO_LANGUAGE,
   DEFAULT_NOTIFICATION_LANGUAGE,
   normalizeLanguagePreference,
@@ -13,7 +19,8 @@ import {
 
 export const APPEARANCE_FIELDS = ['site_title', 'custom_bg', 'custom_bg_mobile', 'favicon', 'custom_head', 'custom_script', 'csp_static', 'csp_api', 'display_mode', 'preferred_theme', 'default_language', 'theme_options'];
 
-export const SITE_FIELDS = ['auto_discovery', 'is_public', 'show_price', 'show_expire', 'show_tf', 'show_three_net_details', 'wss_report_enabled', 'wss_report_hours', 'frontend_ws_timeout_minutes', 'long_history_points', 'tg_notify', 'tg_bot_token', 'tg_chat_id', 'notification_timezone', 'notification_language', 'expire_notification_time', 'notification_webhook_enabled', 'notification_webhook_url', 'notification_webhook_method', 'notification_webhook_format', 'notification_webhook_headers', 'notification_webhook_body', 'notification_template', 'turnstile_enabled', 'turnstile_login_enabled', 'turnstile_site_key', 'turnstile_secret_key', 'jwt_secret', 'username', 'password', 'cloudflare_account_id', 'cloudflare_token', 'custom_ct', 'custom_cu', 'custom_cm', 'custom_bd', 'node_1', 'node_2', 'node_3', 'node_4', 'custom_ct_name', 'custom_cu_name', 'custom_cm_name', 'custom_bd_name', 'node_1_name', 'node_2_name', 'node_3_name', 'node_4_name', 'expire_reminder', 'resource_alert_rules', 'traffic_alert_threshold', 'theme_url', 'servers_optimized', 'ua', 'app_password', 'token_version'];
+export const SITE_FIELDS = ['auto_discovery', 'is_public', 'show_price', 'show_expire', 'show_tf', 'show_three_net_details', 'wss_report_enabled', 'wss_report_hours', 'frontend_ws_timeout_minutes', 'long_history_points', 'tg_notify', 'tg_bot_token', 'tg_chat_id', 'notification_timezone', 'notification_language', 'expire_notification_time', 'notification_webhook_enabled', 'notification_webhook_url', 'notification_webhook_method', 'notification_webhook_format', 'notification_webhook_headers', 'notification_webhook_body', 'notification_template', 'turnstile_enabled', 'turnstile_login_enabled', 'turnstile_site_key', 'turnstile_secret_key', 'jwt_secret', 'username', 'password', 'cloudflare_account_id', 'cloudflare_token', 'custom_ct', 'custom_cu', 'custom_cm', 'custom_bd', 'node_1', 'node_2', 'node_3', 'node_4', 'custom_ct_name', 'custom_cu_name', 'custom_cm_name', 'custom_bd_name', 'node_1_name', 'node_2_name', 'node_3_name', 'node_4_name', 'expire_reminder', 'resource_alert_rules', 'traffic_alert_threshold', 'theme_url', 'servers_optimized', 'ua', 'app_password', 'token_version',
+  'legacy_agent_secret_enabled', 'notify_role', 'theme_sri'];
 
 // 导出/导入服务器时一并迁移站点与外观设置。备份文件会被下载、转发、存档，
 // 因此所有凭据/密钥类字段一律既不导出也不导入（v81 residual）：
@@ -55,7 +62,10 @@ export const SETTINGS_EXCLUDED_FIELDS = [
   'resource_alert_rules',
   'csp_static',
   'csp_api',
-  'servers_optimized'
+  'servers_optimized',
+  'legacy_agent_secret_enabled',
+  'notify_role',
+  'theme_sri'
 ];
 
 export const IMPORTABLE_SITE_FIELDS = [
@@ -137,6 +147,34 @@ const RESOURCE_ALERT_CONNECTION_THRESHOLD_MAX = 10000000;
 const BYTES_PER_MEGABIT = 1000 * 1000 / 8;
 let cachedSiteSettings = null;
 let siteSettingsCacheExpiry = 0;
+// Settings epoch (#12): every settings write bumps the settings_version row
+// in the same statement; isolates that ask for an epoch check compare it at
+// most every 2s, so revocation / password / public-toggle changes land
+// across isolates in ~2s instead of waiting out the 120s cache TTL.
+let cachedSettingsVersion = null;
+let lastEpochCheckAt = 0;
+const EPOCH_CHECK_INTERVAL_MS = 2000;
+// Root for settings-secret encryption; registered by the Worker entry from
+// env.API_SECRET (never persisted). Isolates that never see it (DO) simply
+// cannot decrypt third-party tokens and fail closed on those fields.
+let settingsRootSecret = '';
+export function setSettingsRootSecret(root) {
+  if (typeof root === 'string' && root) settingsRootSecret = root;
+}
+export const ENCRYPTED_SETTING_FIELDS = ['tg_bot_token', 'turnstile_secret_key',
+  'cloudflare_token', 'notification_webhook_url', 'notification_webhook_headers',
+  'notification_webhook_body'];
+async function readSettingsVersion(db) {
+  const row = await db.prepare(
+    "SELECT value FROM settings WHERE key = 'settings_version'").first();
+  return row && row.value !== undefined ? String(row.value) : '';
+}
+export async function bumpSettingsVersionStatement(db) {
+  return db.prepare(
+    `INSERT INTO settings (key, value) VALUES ('settings_version', '1')
+     ON CONFLICT(key) DO UPDATE SET value =
+       CAST(COALESCE(CAST(value AS INTEGER), 0) + 1 AS TEXT)`);
+}
 let cachedAppearanceOptions = null;
 let appearanceOptionsCacheExpiry = 0;
 
@@ -206,7 +244,14 @@ const defaults = {
   servers_optimized: 'false',
   ua: DEFAULT_USER_AGENT,
   app_password: '',
-  token_version: '1'
+  token_version: '1',
+  // Migration bridge: absent means legacy global agent secret still works;
+  // operator sets 'false' after agents carry per-server secrets.
+  legacy_agent_secret_enabled: 'true',
+  // Only the primary deployment sends scheduled notifications; the backup
+  // deployment is flipped to 'secondary' in D1 (see index scheduled()).
+  notify_role: 'primary',
+  theme_sri: ''
 };
 
 export function normalizeLongHistoryPoints(value) {
@@ -257,8 +302,16 @@ export function validateAppPassword(value) {
 }
 
 export const APP_PASSWORD_HASH_PREFIX = 'sha256$';
+export const APP_PASSWORD_SLOW_HASH_PREFIX = 'app1$';
 export function isAppPasswordHash(value) {
-  return typeof value === 'string' && /^sha256\$[a-f0-9]{64}$/.test(value.trim());
+  if (typeof value !== 'string') return false;
+  const raw = value.trim();
+  return /^sha256\$[a-f0-9]{64}$/.test(raw) ||
+    /^app1\$pbkdf2_sha256\$\d+\$[a-f0-9]+\$[a-f0-9]+$/.test(raw);
+}
+export function isAppPasswordSlowHash(value) {
+  return typeof value === 'string' &&
+    /^app1\$pbkdf2_sha256\$\d+\$[a-f0-9]+\$[a-f0-9]+$/.test(value.trim());
 }
 // 读到非法值（例如手改库、旧数据）时按未启用处理，避免带着异常值继续放行。
 // v81 起新保存的口令以 sha256$<hex> 落库（口令本身要求 16-32 位可见 ASCII，
@@ -654,6 +707,50 @@ export function normalizeBooleanSetting(value, fallback = 'false') {
   return fallback === 'true' ? 'true' : 'false';
 }
 
+// Invalid stored values for these fields must NOT be laundered into
+// permissive defaults (wss on / all hours / details shown): the raw
+// marker is preserved so the strict layer (agentConfig
+// getStrictWssReportScheduleState, === 'true' checks) fails closed.
+// Valid values normalize exactly as before.
+const VALID_BOOLEAN_SETTING_VALUES = new Set([
+  true, false, 1, 0, '', null, undefined,
+  'true', 'false', '1', '0', 'yes', 'no', 'on', 'off'
+]);
+export function isValidBooleanSettingValue(value) {
+  const key = typeof value === 'string' ? value.trim().toLowerCase() : value;
+  return VALID_BOOLEAN_SETTING_VALUES.has(key);
+}
+export function preserveInvalidBooleanSetting(value, fallback = 'false') {
+  if (isValidBooleanSettingValue(value)) {
+    return normalizeBooleanSetting(value, fallback);
+  }
+  // Cap the marker so a corrupt row cannot bloat settings payloads.
+  return typeof value === 'string' ? value.slice(0, 64) : '__invalid__';
+}
+export function isValidWssReportHoursValue(value) {
+  if (value === undefined || value === null || value === '') return true;
+  let source = value;
+  if (typeof source === 'string') {
+    const trimmed = source.trim();
+    if (trimmed.startsWith('[')) {
+      try { source = JSON.parse(trimmed); } catch (_) { return false; }
+    } else {
+      source = trimmed.split(',').map(item => item.trim());
+      if (source.some(item => item === '')) return false;
+    }
+  }
+  if (!Array.isArray(source)) return false;
+  return source.every(item => {
+    const hour = typeof item === 'number' ? item
+      : (typeof item === 'string' && /^\d{1,2}$/.test(item.trim()) ? Number(item.trim()) : NaN);
+    return Number.isInteger(hour) && hour >= 0 && hour <= 23;
+  });
+}
+export function preserveInvalidWssReportHours(value) {
+  if (isValidWssReportHoursValue(value)) return normalizeWssReportHours(value);
+  return typeof value === 'string' ? value.slice(0, 256) : '__invalid__';
+}
+
 export function normalizeWssReportHours(value) {
   if (value === undefined || value === null || value === '') {
     return [...ALL_WSS_REPORT_HOURS];
@@ -731,7 +828,8 @@ export function isWssReportEnabled(settings = {}, now = Date.now()) {
 // 这些字段是在旧版「逐 key 存 settings」方案废弃之后才加入的，库里不可能存在对应的旧行，
 // 因此缺失时直接回退默认值即可。把它们排除在 hasMissingFields 之外，避免老部署每次
 // 刷新设置缓存都多做一次 SELECT * FROM settings 的兼容查询。
-const LEGACY_FALLBACK_EXEMPT_FIELDS = new Set(['ua', 'app_password', 'token_version']);
+const LEGACY_FALLBACK_EXEMPT_FIELDS = new Set(['ua', 'app_password', 'token_version',
+  'theme_url', 'legacy_agent_secret_enabled', 'notify_role', 'theme_sri']);
 
 function hasMissingFields(source, fields) {
   if (!source || typeof source !== 'object') return true;
@@ -739,15 +837,17 @@ function hasMissingFields(source, fields) {
 }
 
 async function loadLegacySettings(db, fields) {
+  // Column- and key-filtered (#15): the settings table can hold large
+  // media/base64 rows under other keys; never SELECT * it.
+  const wanted = fields.filter(field => !LEGACY_FALLBACK_EXEMPT_FIELDS.has(field));
+  if (!wanted.length) return {};
   const legacy = {};
-  const fieldSet = new Set(fields);
-  const { results } = await db.prepare('SELECT * FROM settings').all();
+  const placeholders = wanted.map(() => '?').join(', ');
+  const { results } = await db.prepare(
+    `SELECT key, value FROM settings WHERE key IN (${placeholders})`
+  ).bind(...wanted).all();
   if (results && results.length > 0) {
-    results.forEach(r => {
-      if (fieldSet.has(r.key)) {
-        legacy[r.key] = r.value;
-      }
-    });
+    results.forEach(r => { legacy[r.key] = r.value; });
   }
   return legacy;
 }
@@ -761,11 +861,11 @@ async function saveJwtSecretIfMissing(db, secret) {
         AND typeof(json_extract(value, '$.jwt_secret')) = 'text'
         AND length(json_extract(value, '$.jwt_secret')) >= ?
       THEN value
-      WHEN json_valid(value)
+      WHEN json_valid(value) AND json_type(value) = 'object'
       THEN json_set(value, '$.jwt_secret', ?)
-      ELSE json_object('jwt_secret', ?)
+      ELSE value
     END
-  `).bind(secret, JWT_SECRET_MIN_LENGTH, secret, secret).run();
+  `).bind(secret, JWT_SECRET_MIN_LENGTH, secret).run();
 
   const siteRow = await db.prepare(
     "SELECT value FROM settings WHERE key = 'site_options'"
@@ -774,7 +874,10 @@ async function saveJwtSecretIfMissing(db, secret) {
     ? tryParseJSON(siteRow.value)
     : null;
 
-  return isValidJwtSecret(siteOptions?.jwt_secret) ? siteOptions.jwt_secret : secret;
+  // Corrupt site_options is left untouched for manual repair; returning ''
+  // makes JWT verification fail closed instead of minting tokens under an
+  // ephemeral secret nobody else can verify.
+  return isValidJwtSecret(siteOptions?.jwt_secret) ? siteOptions.jwt_secret : '';
 }
 
 async function ensurePersistedJwtSecret(db, result, siteOptions) {
@@ -796,21 +899,37 @@ function normalizeBooleanSiteFields(result) {
   for (const field of BOOLEAN_SITE_FIELDS) {
     if (result[field] !== undefined) result[field] = normalizeBooleanSetting(result[field], 'false');
   }
-  result.token_version = normalizeTokenVersion(result.token_version);
+  if (result.token_version !== undefined) result.token_version = normalizeTokenVersion(result.token_version);
   return result;
 }
 
 export async function loadSiteSettings(db, options = {}) {
-  const forceRefresh = options === true || Boolean(options && options.forceRefresh);
+  const opts = options === true ? { forceRefresh: true } : (options || {});
+  if (opts.env?.API_SECRET) setSettingsRootSecret(opts.env.API_SECRET);
+  let forceRefresh = Boolean(opts.forceRefresh);
   const now = Date.now();
   if (!forceRefresh && cachedSiteSettings && now < siteSettingsCacheExpiry) {
-    debug('Settings缓存命中');
-    return cachedSiteSettings;
+    if (opts.epochCheck && now - lastEpochCheckAt >= EPOCH_CHECK_INTERVAL_MS) {
+      lastEpochCheckAt = now;
+      try {
+        const version = await readSettingsVersion(db);
+        if (cachedSettingsVersion === null || version !== cachedSettingsVersion) {
+          cachedSettingsVersion = version;
+          forceRefresh = true;
+        }
+      } catch (_) { /* epoch check is best-effort; TTL still bounds staleness */ }
+    }
+    if (!forceRefresh) {
+      debug('Settings缓存命中');
+      return cachedSiteSettings;
+    }
   }
   debug('Settings缓存更新');
 
   const result = { ...defaults };
   let siteOptions = null;
+  let settingsCorrupt = false;
+  const storedFields = new Set();
 
   try {
     const siteRow = await db.prepare(
@@ -818,15 +937,46 @@ export async function loadSiteSettings(db, options = {}) {
     ).first();
     if (siteRow) {
       const parsed = tryParseJSON(siteRow.value);
-      if (parsed) {
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         siteOptions = parsed;
+      } else {
+        // Row exists but is corrupt: fail closed and never overwrite it
+        // here; an operator repairs it in D1 (see saveJwtSecretIfMissing).
+        settingsCorrupt = true;
       }
     }
 
-    if (hasMissingFields(siteOptions, SITE_FIELDS)) {
-      copyFields(result, await loadLegacySettings(db, SITE_FIELDS), SITE_FIELDS);
+    let legacy = {};
+    if (!settingsCorrupt && hasMissingFields(siteOptions, SITE_FIELDS)) {
+      legacy = await loadLegacySettings(db, SITE_FIELDS);
+      copyFields(result, legacy, SITE_FIELDS);
     }
     copyFields(result, siteOptions, SITE_FIELDS);
+    for (const field of SITE_FIELDS) {
+      if ((siteOptions && siteOptions[field] !== undefined) || legacy[field] !== undefined) {
+        storedFields.add(field);
+      }
+    }
+    if (settingsCorrupt || !siteRow) {
+      // Missing/corrupt settings: private by default. A stored explicit
+      // is_public='true' (existing public site) is never overridden.
+      result.is_public = 'false';
+      result.auto_discovery = 'false';
+      result.wss_report_enabled = 'false';
+      result.show_price = 'false';
+      result.show_expire = 'false';
+      result.show_tf = 'false';
+      result.show_three_net_details = 'false';
+      result._settings_degraded = true;
+      if (settingsCorrupt) result._settings_corrupt = true;
+    } else {
+      // Fields absent from storage fail closed instead of inheriting the
+      // permissive built-in defaults.
+      for (const field of ['is_public', 'show_price', 'show_expire', 'show_tf',
+        'show_three_net_details']) {
+        if (!storedFields.has(field)) result[field] = 'false';
+      }
+    }
 
     if (!isValidJwtSecret(siteOptions?.jwt_secret) || !isValidJwtSecret(result.jwt_secret)) {
       result.jwt_secret = await ensurePersistedJwtSecret(db, result, siteOptions);
@@ -836,7 +986,7 @@ export async function loadSiteSettings(db, options = {}) {
     result.long_history_points = normalizeLongHistoryPoints(result.long_history_points);
     result.resource_alert_rules = normalizeResourceAlertRules(result.resource_alert_rules);
     result.auto_discovery = normalizeBooleanSetting(result.auto_discovery);
-    result.show_three_net_details = normalizeBooleanSetting(result.show_three_net_details, defaults.show_three_net_details);
+    result.show_three_net_details = normalizeBooleanSetting(result.show_three_net_details, 'false');
     result.wss_report_enabled = normalizeBooleanSetting(result.wss_report_enabled, defaults.wss_report_enabled);
     result.wss_report_hours = normalizeWssReportHours(result.wss_report_hours);
     result.frontend_ws_timeout_minutes = normalizeFrontendWsTimeoutMinutes(result.frontend_ws_timeout_minutes);
@@ -852,7 +1002,35 @@ export async function loadSiteSettings(db, options = {}) {
     result.traffic_alert_threshold = normalizeTrafficAlertThreshold(result.traffic_alert_threshold);
     result.ua = sanitizeUserAgent(result.ua);
     result.app_password = normalizeAppPassword(result.app_password);
+    result.legacy_agent_secret_enabled =
+      normalizeBooleanSetting(result.legacy_agent_secret_enabled, 'true');
+    result.notify_role = result.notify_role === 'secondary' ? 'secondary' : 'primary';
+    result.theme_sri = typeof result.theme_sri === 'string' ? result.theme_sri.slice(0, 200) : '';
+    for (const field of ENCRYPTED_SETTING_FIELDS) {
+      if (isEncryptedSecret(result[field])) {
+        result[field] = await decryptSecretValue(result[field], settingsRootSecret, field);
+        if (!result[field]) result._secrets_unavailable = true;
+      }
+    }
+    setLegacyAgentSecretEnabled(result.legacy_agent_secret_enabled);
     normalizeBooleanSiteFields(result);
+    // Re-apply invalid markers for stored values (normalizers above and
+    // normalizeBooleanSiteFields would otherwise wash them to defaults).
+    // Only stored fields: absent fields keep their fail-closed defaults,
+    // and the degraded/corrupt path above already forced 'false'.
+    if (!settingsCorrupt && siteRow) {
+      const rawStored = field => (siteOptions && siteOptions[field] !== undefined)
+        ? siteOptions[field] : legacy[field];
+      for (const field of ['wss_report_enabled', 'show_three_net_details']) {
+        if (storedFields.has(field) && !isValidBooleanSettingValue(rawStored(field))) {
+          result[field] = preserveInvalidBooleanSetting(rawStored(field));
+        }
+      }
+      if (storedFields.has('wss_report_hours') &&
+          !isValidWssReportHoursValue(rawStored('wss_report_hours'))) {
+        result.wss_report_hours = preserveInvalidWssReportHours(rawStored('wss_report_hours'));
+      }
+    }
   } catch (e) {
     console.error('加载站点设置失败:', e);
     if (!cachedSiteSettings) {
@@ -861,6 +1039,10 @@ export async function loadSiteSettings(db, options = {}) {
       result.is_public = 'false';
       result.auto_discovery = 'false';
       result.wss_report_enabled = 'false';
+      result.show_price = 'false';
+      result.show_expire = 'false';
+      result.show_tf = 'false';
+      result.show_three_net_details = 'false';
       result._settings_degraded = true;
       cachedSiteSettings = result;
       siteSettingsCacheExpiry = now + 5000;
@@ -882,6 +1064,7 @@ export async function loadSiteSettings(db, options = {}) {
 export function clearSiteSettingsCache() {
   cachedSiteSettings = null;
   siteSettingsCacheExpiry = 0;
+  lastEpochCheckAt = 0;
 }
 
 // 外观设置的公共归一化。只处理实际存在的字段：老库可能还靠 legacy 单键存这几项，
@@ -974,112 +1157,136 @@ export function isValidThemeOptions(value) {
   return walk(value, 0);
 }
 
-export async function saveThemeOptions(db, themeOptions) {
+// Atomic partial settings write (#12): one statement json_patch-merges only
+// the provided fields into the stored object and bumps settings_version, so
+// concurrent saves of different fields cannot lose each other and other
+// isolates notice via the epoch check. A corrupt stored object is never
+// overwritten; the caller gets settingsCorrupt instead.
+async function atomicSettingsPatch(db, key, patch) {
+  const row = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first();
+  if (row && row.value !== undefined && row.value !== null && row.value !== '') {
+    const parsed = tryParseJSON(row.value);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('settingsCorrupt');
+    }
+  }
+  const patchJson = JSON.stringify(patch);
   await db.prepare(
     `INSERT INTO settings (key, value)
-     VALUES ('appearance_options', json_object('theme_options', json(?)))
+     VALUES (?1, json_patch('{}', ?2)), ('settings_version', '1')
      ON CONFLICT(key) DO UPDATE SET value = CASE
-       WHEN json_valid(value) THEN CASE
-         WHEN json_type(value) = 'object' THEN json_set(value, '$.theme_options', json(?))
-         ELSE json_object('theme_options', json(?))
-       END
-       ELSE json_object('theme_options', json(?))
+       WHEN settings.key = 'settings_version'
+         THEN CAST(COALESCE(CAST(settings.value AS INTEGER), 0) + 1 AS TEXT)
+       WHEN json_valid(settings.value) AND json_type(settings.value) = 'object'
+         THEN json_patch(settings.value, ?2)
+       ELSE settings.value
      END`
-  ).bind(
-    JSON.stringify(themeOptions),
-    JSON.stringify(themeOptions),
-    JSON.stringify(themeOptions),
-    JSON.stringify(themeOptions)
-  ).run();
+  ).bind(key, patchJson).run();
+}
+
+export async function saveThemeOptions(db, themeOptions) {
+  const themeJson = JSON.stringify(themeOptions);
+  await db.prepare(
+    `INSERT INTO settings (key, value)
+     VALUES ('appearance_options', json_object('theme_options', json(?1))),
+            ('settings_version', '1')
+     ON CONFLICT(key) DO UPDATE SET value = CASE
+       WHEN settings.key = 'settings_version'
+         THEN CAST(COALESCE(CAST(settings.value AS INTEGER), 0) + 1 AS TEXT)
+       WHEN json_valid(settings.value) AND json_type(settings.value) = 'object'
+         THEN json_set(settings.value, '$.theme_options', json(?1))
+       ELSE settings.value
+     END`
+  ).bind(themeJson).run();
 
   clearAppearanceSettingsCache();
   return themeOptions;
 }
 
-// 导入外观设置时按字段合并写入，避免只带部分字段的备份把未涉及的字段清空。
+// Partial appearance save merges per-field; untouched fields (custom code,
+// CSP, background) are never cleared by a partial update.
 export async function saveAppearanceOptions(db, updates = {}) {
-  const row = await db.prepare(
-    "SELECT value FROM settings WHERE key = 'appearance_options'"
-  ).first();
-  const existing = row && row.value ? tryParseJSON(row.value) || {} : {};
-
-  const merged = { ...existing, ...updates };
-  const appearanceOptions = {};
+  const patch = {};
   for (const field of APPEARANCE_FIELDS) {
-    if (field in merged) appearanceOptions[field] = merged[field];
+    if (updates[field] !== undefined && updates[field] !== null) patch[field] = updates[field];
   }
-  normalizeAppearanceOptions(appearanceOptions);
-
-  await db.prepare(
-    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-  ).bind('appearance_options', JSON.stringify(appearanceOptions)).run();
-
+  normalizeAppearanceOptions(patch);
+  if (Object.keys(patch).length) {
+    await atomicSettingsPatch(db, 'appearance_options', patch);
+  }
   clearAppearanceSettingsCache();
-  return appearanceOptions;
+  return patch;
 }
 
-export async function loadSettings(db) {
+export async function loadSettings(db, options = {}) {
   const [siteSettings, appearanceOptions] = await Promise.all([
-    loadSiteSettings(db),
+    loadSiteSettings(db, options),
     loadAppearanceOptions(db)
   ]);
   return { ...defaults, ...siteSettings, ...appearanceOptions };
 }
 
-export async function saveSiteOptions(db, updates) {
-  const siteRow = await db.prepare(
-    "SELECT value FROM settings WHERE key = 'site_options'"
-  ).first();
-  
-  const existingSiteOptions = siteRow && siteRow.value
-    ? tryParseJSON(siteRow.value) || {}
-    : {};
-  const legacySiteOptions = hasMissingFields(existingSiteOptions, SITE_FIELDS)
-    ? await loadLegacySettings(db, SITE_FIELDS)
-    : {};
-  
-  const merged = { ...legacySiteOptions, ...existingSiteOptions, ...updates };
-  const siteOptions = {};
+const SITE_FIELD_NORMALIZERS = {
+  tg_notify: normalizeTgNotify,
+  expire_reminder: normalizeExpireReminder,
+  long_history_points: normalizeLongHistoryPoints,
+  resource_alert_rules: normalizeResourceAlertRules,
+  auto_discovery: v => normalizeBooleanSetting(v),
+  show_three_net_details: v => preserveInvalidBooleanSetting(v, 'false'),
+  wss_report_enabled: v => preserveInvalidBooleanSetting(v, defaults.wss_report_enabled),
+  wss_report_hours: preserveInvalidWssReportHours,
+  frontend_ws_timeout_minutes: normalizeFrontendWsTimeoutMinutes,
+  notification_webhook_enabled: v => normalizeBooleanSetting(v),
+  notification_webhook_method: normalizeNotificationWebhookMethod,
+  notification_webhook_format: normalizeNotificationWebhookFormat,
+  notification_webhook_headers: normalizeNotificationWebhookHeaders,
+  notification_webhook_body: normalizeNotificationWebhookBody,
+  notification_template: normalizeNotificationTemplate,
+  notification_timezone: normalizeNotificationTimezone,
+  notification_language: normalizeNotificationLanguage,
+  expire_notification_time: normalizeExpireNotificationTime,
+  traffic_alert_threshold: normalizeTrafficAlertThreshold,
+  ua: sanitizeUserAgent,
+  app_password: normalizeAppPassword,
+  legacy_agent_secret_enabled: v => normalizeBooleanSetting(v, 'false'),
+  notify_role: v => (v === 'secondary' ? 'secondary' : 'primary'),
+  theme_sri: v => (typeof v === 'string' ? v.slice(0, 200) : '')
+};
+
+export async function saveSiteOptions(db, updates, options = {}) {
+  if (options.env?.API_SECRET) setSettingsRootSecret(options.env.API_SECRET);
+  const patch = {};
   for (const field of SITE_FIELDS) {
-    if (field in merged) siteOptions[field] = merged[field];
+    if (!updates || updates[field] === undefined || updates[field] === null) continue;
+    patch[field] = SITE_FIELD_NORMALIZERS[field]
+      ? SITE_FIELD_NORMALIZERS[field](updates[field])
+      : updates[field];
   }
-  siteOptions.tg_notify = normalizeTgNotify(siteOptions.tg_notify);
-  siteOptions.expire_reminder = normalizeExpireReminder(siteOptions.expire_reminder);
-  siteOptions.long_history_points = normalizeLongHistoryPoints(siteOptions.long_history_points);
-  siteOptions.resource_alert_rules = normalizeResourceAlertRules(siteOptions.resource_alert_rules);
-  siteOptions.auto_discovery = normalizeBooleanSetting(siteOptions.auto_discovery);
-  siteOptions.show_three_net_details = normalizeBooleanSetting(siteOptions.show_three_net_details, defaults.show_three_net_details);
-  siteOptions.wss_report_enabled = normalizeBooleanSetting(siteOptions.wss_report_enabled, defaults.wss_report_enabled);
-  siteOptions.wss_report_hours = normalizeWssReportHours(siteOptions.wss_report_hours);
-  siteOptions.frontend_ws_timeout_minutes = normalizeFrontendWsTimeoutMinutes(siteOptions.frontend_ws_timeout_minutes);
-  siteOptions.notification_webhook_enabled = normalizeBooleanSetting(siteOptions.notification_webhook_enabled);
-  siteOptions.notification_webhook_method = normalizeNotificationWebhookMethod(siteOptions.notification_webhook_method);
-  siteOptions.notification_webhook_format = normalizeNotificationWebhookFormat(siteOptions.notification_webhook_format);
-  siteOptions.notification_webhook_headers = normalizeNotificationWebhookHeaders(siteOptions.notification_webhook_headers);
-  siteOptions.notification_webhook_body = normalizeNotificationWebhookBody(siteOptions.notification_webhook_body);
-  siteOptions.notification_template = normalizeNotificationTemplate(siteOptions.notification_template);
-  siteOptions.notification_timezone = normalizeNotificationTimezone(siteOptions.notification_timezone);
-  siteOptions.notification_language = normalizeNotificationLanguage(siteOptions.notification_language);
-  siteOptions.expire_notification_time = normalizeExpireNotificationTime(siteOptions.expire_notification_time);
-  siteOptions.traffic_alert_threshold = normalizeTrafficAlertThreshold(siteOptions.traffic_alert_threshold);
-  siteOptions.ua = sanitizeUserAgent(siteOptions.ua);
-  siteOptions.app_password = normalizeAppPassword(siteOptions.app_password);
-  normalizeBooleanSiteFields(siteOptions);
-  
-  await db.prepare(
-    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-  ).bind('site_options', JSON.stringify(siteOptions)).run();
-  
+  normalizeBooleanSiteFields(patch);
+  if (!Object.keys(patch).length) return patch;
+
+  const storedPatch = { ...patch };
+  if (settingsRootSecret) {
+    for (const field of ENCRYPTED_SETTING_FIELDS) {
+      if (typeof storedPatch[field] === 'string' && storedPatch[field]) {
+        storedPatch[field] = await encryptSecretValue(storedPatch[field], settingsRootSecret, field);
+      }
+    }
+  }
+  await atomicSettingsPatch(db, 'site_options', storedPatch);
+  if (patch.legacy_agent_secret_enabled !== undefined) {
+    setLegacyAgentSecretEnabled(patch.legacy_agent_secret_enabled);
+  }
   clearSiteSettingsCache();
-  return siteOptions;
+  return patch;
 }
 
 export async function getSettingByKey(db, key, returnBoolean = false) {
   const settings = await loadSiteSettings(db);
-  if(returnBoolean){
+  if (returnBoolean) {
     const value = String(settings[key] ?? '').trim().toLowerCase();
-    if(['true', '1', 'yes', 'on'].includes(value)) return true;
-    if(['false', '0', 'no', 'off', ''].includes(value)) return false;
+    if (['true', '1', 'yes', 'on'].includes(value)) return true;
+    return false;
   }
   return settings[key];
 }

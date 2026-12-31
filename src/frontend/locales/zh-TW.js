@@ -51,6 +51,8 @@ export default {
   continueConnection: '繼續',
   online: '線上',
   offline: '離線',
+  staleData: '數據已過期，顯示的是上次成功取得的內容',
+  staleAgeSuffix: '秒前更新',
   noServer: '尚無伺服器，請在',
   noServerSuffix: ' 中新增',
   backToAdmin: '後台管理',

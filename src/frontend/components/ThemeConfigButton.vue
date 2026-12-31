@@ -90,7 +90,7 @@
 import { inject, onUnmounted, ref } from 'vue'
 import { http } from '../utils/http'
 import { useTranslation } from '../utils/i18n'
-import { STORAGE } from '../utils/constants'
+import { isAdminLoggedIn } from '../utils/http'
 import {
   applyCustomColors,
   applyMikusThemeOptions,
@@ -187,7 +187,7 @@ const saveConfig = async () => {
     return
   }
 
-  if (!localStorage.getItem(STORAGE.JWT_TOKEN)) {
+  if (!isAdminLoggedIn()) {
     errorMessage.value = trans.value.themeConfigLoginRequired
     return
   }

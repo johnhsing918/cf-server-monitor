@@ -50,6 +50,8 @@ export default {
   continueConnection: '続行',
   online: 'オンライン',
   offline: 'オフライン',
+  staleData: 'データが古いです。最後に取得できた内容を表示中',
+  staleAgeSuffix: '秒前',
   noServer: 'サーバーがありません。',
   noServerSuffix: 'で追加してください。',
   backToAdmin: '管理パネル',

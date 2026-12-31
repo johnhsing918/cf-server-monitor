@@ -1,7 +1,7 @@
 const ALGORITHM = { name: 'HMAC', hash: 'SHA-256' };
-import { verifyPasswordHash } from '../utils/common.js';
-import { isValidJwtSecret, isAppPasswordHash, normalizeTokenVersion, APP_PASSWORD_HASH_PREFIX } from '../utils/settings.js';
-import { constantTimeEqual, deriveSecret, sha256Hex } from '../utils/security.js';
+import { hashPassword, verifyPasswordHash } from '../utils/common.js';
+import { isValidJwtSecret, isAppPasswordHash, isAppPasswordSlowHash, normalizeTokenVersion, APP_PASSWORD_HASH_PREFIX, APP_PASSWORD_SLOW_HASH_PREFIX } from '../utils/settings.js';
+import { constantTimeEqual, sha256Hex } from '../utils/security.js';
 
 export const AUTH_COOKIE_NAME = 'cfsm_auth';
 // 与登录态同步出现的标记 cookie，供 Cloudflare 安全规则放行已登录用户使用。
@@ -83,13 +83,10 @@ async function verifyJwt(token, secret, sys) {
 function getJwtSecret(env, sys) {
   if (isValidJwtSecret(env?.JWT_SECRET)) return env.JWT_SECRET;
   if (isValidJwtSecret(sys?.jwt_secret)) return sys.jwt_secret;
-  // Domain-separated derivation: the agent/API root secret is never used raw
-  // as the JWT signing key for newly issued tokens.
-  return deriveSecret(env?.API_SECRET || '', 'jwt') || 'default_jwt_secret_for_server_monitor'.padEnd(32, 'x');
-}
-function legacyJwtSecret(env) {
-  const fallback = env?.API_SECRET || 'default_jwt_secret_for_server_monitor';
-  return fallback.padEnd(32, 'x').substring(0, 64);
+  // Fail closed (#4): no derived-from-API_SECRET and no built-in default
+  // signing key. loadSiteSettings persists a random jwt_secret on first
+  // load; until a valid one exists, tokens neither verify nor issue.
+  return '';
 }
 
 function getCookieValue(request, name) {
@@ -116,15 +113,9 @@ function extractBearerToken(request) {
 async function verifyToken(token, env, sys) {
   if (!token) return false;
   const secret = getJwtSecret(env, sys);
-
+  if (!secret) return false;
   try {
-    if (await verifyJwt(token, secret, sys)) return true;
-    // Compat: tokens issued before secret-splitting when no jwt_secret was
-    // persisted yet. Only tried when the primary key is the derived one.
-    if (!isValidJwtSecret(env?.JWT_SECRET) && !isValidJwtSecret(sys?.jwt_secret)) {
-      return Boolean(await verifyJwt(token, legacyJwtSecret(env), sys));
-    }
-    return false;
+    return Boolean(await verifyJwt(token, secret, sys));
   } catch (e) {
     console.error('Auth check error:', e);
     return false;
@@ -143,6 +134,7 @@ export async function generateToken(env, sys) {
   };
 
   const secret = getJwtSecret(env, sys);
+  if (!secret) throw new Error('jwtSecretUnavailable');
   return signJwt(payload, secret);
 }
 
@@ -206,18 +198,40 @@ export function buildClearUaCookie(request) {
 // 不参与后台管理鉴权，避免把「能看」变成「能改」。
 export const APP_PASSWORD_HEADER = 'X-App-Password';
 
-export function hashAppPassword(plaintext) {
+// Salted slow hash (PBKDF2, same parameters as the admin password) for new
+// saves (#25); legacy sha256$/plaintext values keep verifying and are
+// migrated on next save.
+export async function hashAppPassword(plaintext) {
+  return APP_PASSWORD_SLOW_HASH_PREFIX + await hashPassword(String(plaintext));
+}
+export function hashAppPasswordLegacy(plaintext) {
   return APP_PASSWORD_HASH_PREFIX + sha256Hex(String(plaintext));
 }
+function providedAppPassword(request) {
+  const provided = String(request?.headers?.get(APP_PASSWORD_HEADER) ?? '').trim();
+  return provided && provided.length <= 128 ? provided : '';
+}
+export async function verifyAppPasswordAccess(request, sys) {
+  const expected = String(sys?.app_password ?? '');
+  const provided = providedAppPassword(request);
+  if (!expected || !provided) return false;
+  if (isAppPasswordSlowHash(expected)) {
+    return (await verifyPasswordHash(provided, expected.slice(APP_PASSWORD_SLOW_HASH_PREFIX.length))).valid;
+  }
+  if (isAppPasswordHash(expected)) {
+    return constantTimeEqual(hashAppPasswordLegacy(provided), expected);
+  }
+  return constantTimeEqual(provided, expected);
+}
+// Sync variant for legacy callers: a slow-hash stored value fails closed
+// here (never truthy-Promise); callers must migrate to the async verifier.
 export function hasAppPasswordAccess(request, sys) {
   const expected = String(sys?.app_password ?? '');
-  if (!expected) return false;
-  const provided = String(request?.headers?.get(APP_PASSWORD_HEADER) ?? '').trim();
-  if (!provided || provided.length > 128) return false;
+  const provided = providedAppPassword(request);
+  if (!expected || !provided || isAppPasswordSlowHash(expected)) return false;
   if (isAppPasswordHash(expected)) {
-    return constantTimeEqual(hashAppPassword(provided), expected);
+    return constantTimeEqual(hashAppPasswordLegacy(provided), expected);
   }
-  // Legacy plaintext stored value (pre-v81); still constant-time.
   return constantTimeEqual(provided, expected);
 }
 
@@ -232,7 +246,7 @@ export async function validateCredentials(username, password, env, sys) {
         username.length === 0 || username.length > 128 ||
         password.length === 0 || password.length > 256) {
       await verifyPasswordHash(String(password || '').slice(0, 256), DUMMY_PASSWORD_HASH);
-      return { valid: false, needsPasswordUpgrade: false };
+      return { valid: false, needsPasswordUpgrade: false, setupRequired: !sys?.password };
     }
     const validUsername = (sys && sys.username && sys.username.length > 0)
       ? sys.username
@@ -249,11 +263,11 @@ export async function validateCredentials(username, password, env, sys) {
       };
     }
 
+    // No admin password configured: API_SECRET is NOT a login credential
+    // (#4). Bootstrap goes through the setup_admin action, which requires
+    // the API_SECRET as a one-time setup proof and sets a real password.
     await verifyPasswordHash(password, DUMMY_PASSWORD_HASH);
-    const valid = usernameOk &&
-      typeof env.API_SECRET === 'string' && env.API_SECRET.length > 0 &&
-      constantTimeEqual(password, env.API_SECRET);
-    return { valid, needsPasswordUpgrade: false };
+    return { valid: false, needsPasswordUpgrade: false, setupRequired: true };
   } catch (e) {
     console.error('Credential validation error:', e?.message || e);
     return { valid: false, needsPasswordUpgrade: false };

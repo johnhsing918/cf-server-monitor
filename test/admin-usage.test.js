@@ -169,7 +169,10 @@ function makeSortOrderDb() {
 }
 
 const adminSys = {
-  username: 'admin'
+  username: 'admin',
+  // v82: tokens are signed with the persisted jwt_secret only; there
+  // is no API_SECRET fallback.
+  jwt_secret: 'x'.repeat(40)
 };
 const adminToken = await generateToken({ DB: makeSortOrderDb() }, adminSys);
 

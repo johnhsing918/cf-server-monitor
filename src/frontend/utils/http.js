@@ -9,6 +9,39 @@ const DEFAULT_ERROR_MESSAGES = {
 }
 
 const TURNSTILE_VERIFIED_KEY = STORAGE.TURNSTILE_VERIFIED
+
+// v82 item 6: admin auth is an HttpOnly cookie issued by the backend.
+// The page never stores or sends a JWT: purge any legacy localStorage
+// token from pre-v82 sessions so it cannot be replayed or leaked.
+export const purgeLegacyJwt = () => {
+  try { localStorage.removeItem(STORAGE.JWT_TOKEN) } catch (_) {}
+}
+purgeLegacyJwt()
+
+// UI-only hint that a login succeeded in this tab (not a credential;
+// the cookie decides). Cleared on 401/logout so an expired cookie
+// cannot keep the admin UI pretending to be logged in.
+export const setAdminSessionHint = (on) => {
+  try {
+    if (on) sessionStorage.setItem(STORAGE.ADMIN_SESSION, '1')
+    else sessionStorage.removeItem(STORAGE.ADMIN_SESSION)
+  } catch (_) {}
+}
+export const hasAdminSessionHint = () => {
+  try { return sessionStorage.getItem(STORAGE.ADMIN_SESSION) === '1' } catch (_) { return false }
+}
+
+// Cookie credentials: 'same-origin' for our own origin (the normal
+// deployment); cross-origin API bases (multi-site) need 'include'
+// plus a backend cookie/CORS setup that allows credentials.
+const credentialsFor = (base) => {
+  try {
+    const origin = new URL(base || '', window.location.href).origin
+    return origin === window.location.origin ? 'same-origin' : 'include'
+  } catch (_) {
+    return 'same-origin'
+  }
+}
 // 启动路径等关键请求的超时时长，需通过 options.timeoutMs 显式启用；
 // 未启用的请求（如 /updateDatabase、长历史查询）保持无超时，避免误伤合法慢接口
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
@@ -34,7 +67,7 @@ const redirectToAdminLogin = () => {
 
   const adminPath = getAdminPath()
   if (window.location.pathname === adminPath || window.location.pathname.startsWith(`${adminPath}/`)) {
-    // 401 时 handleResponse 已清除 jwt_token，reload 后后台落到登录页
+    // 401 时 handleResponse 已清除会话提示，reload 后后台落到登录页
     reloadOnce('koala-reload-401')
     return
   }
@@ -45,19 +78,24 @@ const redirectToAdminLogin = () => {
 const createHeaders = (includeAuth = true, includeTurnstile = true, baseUrl = null, options = {}) => {
   const {
     includeTurnstileToken = includeTurnstile,
-    includeTurnstileVerified = true
+    includeTurnstileVerified = true,
+    method = 'GET'
   } = options
   const headers = {
     'Content-Type': 'application/json'
   }
-  
-  if (includeAuth) {
-    const token = localStorage.getItem(STORAGE.JWT_TOKEN)
-    if (token) {
-      headers['Authorization'] = 'Bearer ' + token
-    }
+
+  // Auth rides the HttpOnly cookie (see credentialsFor); no
+  // Authorization header is ever built from stored state.
+  // CSRF: cookie auth means the backend must check Origin/Referer;
+  // same-origin mutations also carry a custom header a cross-site
+  // form cannot set, so the backend can require it. (Not sent
+  // cross-origin, where it would force a CORS preflight the
+  // multi-site API may not allow.)
+  if (method !== 'GET' && credentialsFor(baseUrl || getApiBases()[0]) === 'same-origin') {
+    headers['X-Requested-With'] = 'XMLHttpRequest'
   }
-  
+
   if (includeTurnstile && includeTurnstileToken) {
     const turnstileToken = localStorage.getItem(STORAGE.TURNSTILE_TOKEN)
     if (turnstileToken) {
@@ -79,7 +117,8 @@ const handleResponse = async (res, options = {}) => {
   const { autoRedirect = true, baseUrl = null } = options
   
   if (res.status === 401) {
-    localStorage.removeItem(STORAGE.JWT_TOKEN)
+    purgeLegacyJwt()
+    setAdminSessionHint(false)
     if (autoRedirect) {
       redirectToAdminLogin()
     }
@@ -163,8 +202,8 @@ const dedupeGet = (key, factory) => {
 
 const request = async (method, url, body, options = {}) => {
   const { includeAuth = true, includeTurnstile = true, autoRedirect = true, baseUrl = null, timeoutMs = null, signal = null } = options
-  const headers = createHeaders(includeAuth, includeTurnstile, baseUrl, options)
   const base = baseUrl || getApiBases()[0]
+  const headers = createHeaders(includeAuth, includeTurnstile, base, { ...options, method })
 
   const run = async () => {
     try {
@@ -172,7 +211,7 @@ const request = async (method, url, body, options = {}) => {
         method,
         headers,
         body: body != null ? JSON.stringify(body) : undefined,
-        credentials: 'include',
+        credentials: credentialsFor(base),
         signal: signal || undefined
       }, timeoutMs)
       return { ...(await handleResponse(res, { autoRedirect, baseUrl: base })), baseUrl: base }
@@ -194,14 +233,14 @@ const request = async (method, url, body, options = {}) => {
 
 const fetchWithBase = async (baseUrl, url, options, method = 'GET', body = null) => {
   const { includeAuth = true, includeTurnstile = true, autoRedirect = true, timeoutMs = null } = options
-  const headers = createHeaders(includeAuth, includeTurnstile, baseUrl, options)
+  const headers = createHeaders(includeAuth, includeTurnstile, baseUrl, { ...options, method })
 
   try {
     const res = await doFetch(`${baseUrl}${url}`, {
       method,
       headers,
       body,
-      credentials: 'include'
+      credentials: credentialsFor(baseUrl)
     }, timeoutMs)
     const result = await handleResponse(res, { autoRedirect, baseUrl })
     return { ...result, baseUrl }
@@ -295,8 +334,6 @@ export const http = {
   }
 }
 
-export const isAdminLoggedIn = () => {
-  return !!localStorage.getItem(STORAGE.JWT_TOKEN)
-}
+export const isAdminLoggedIn = () => hasAdminSessionHint()
 
 export default http

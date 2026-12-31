@@ -50,6 +50,8 @@ export default {
   continueConnection: 'Lanjutkan',
   online: 'Online',
   offline: 'Offline',
+  staleData: 'Data basi; menampilkan pembaruan terakhir yang berhasil',
+  staleAgeSuffix: 'dtk lalu',
   noServer: 'Belum ada server, silakan tambahkan di',
   noServerSuffix: '',
   backToAdmin: 'Panel Admin',

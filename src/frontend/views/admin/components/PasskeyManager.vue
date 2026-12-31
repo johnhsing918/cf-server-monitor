@@ -103,7 +103,7 @@ const add = async () => {
   const credentialName = name.value
   let stage = 'options'
   try {
-    const result = await request({ action: 'passkey_register_options', password: password.value }, index)
+    const result = await request({ action: 'passkey_register_options', password: password.value, current_password: password.value }, index)
     if (!isCurrent(context)) return
     password.value = ''
     if (result.error || !result.data?.options || !result.data?.challengeId) throw new Error(result.error || 'options')
@@ -142,7 +142,7 @@ const remove = async (key) => {
   busy.value = true
   message.value = ''
   try {
-    const result = await request({ action: 'passkey_delete', id: key.id, password: password.value }, index)
+    const result = await request({ action: 'passkey_delete', id: key.id, password: password.value, current_password: password.value }, index)
     if (!isCurrent(context)) return
     if (result.error) throw new Error(result.error)
     await load()

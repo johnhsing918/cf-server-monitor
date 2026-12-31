@@ -58,7 +58,9 @@ function makeDb(settings, servers = [makeServer(1)]) {
             stats.servers++;
             return { results: db.servers };
           }
-          assert.equal(sql, 'SELECT * FROM settings');
+          // v82: legacy fallback is key-filtered, never SELECT * (the
+          // settings table can hold large media rows under other keys).
+          assert.match(sql, /^SELECT key, value FROM settings WHERE key IN \(\?(, \?)*\)$/);
           stats.legacy++;
           if (db.failLegacy) throw new Error('simulated legacy settings read failure');
           return { results: [] };

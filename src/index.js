@@ -6,9 +6,9 @@ import { serveFrontend } from './handlers/frontend.js';
 import { handleUpdate, handleWebSocketUpgrade, handleUpdateWebSocketUpgrade } from './handlers/update.js';
 import { handleServerAPI, handleServersAPI } from './handlers/dashboard.js';
 import { handleTheme } from './handlers/theme.js';
-import { isValidThemeOptions, loadSettings, loadSiteSettings, loadAppearanceOptions, normalizeFrontendWsTimeoutMinutes, normalizeLongHistoryPoints, saveThemeOptions, setDebug, debug } from './utils/settings.js';
-import { omitNullLossProbeFields } from './handlers/dashboard.js';
-import { checkAuth, hasAppPasswordAccess, simpleAuthResponse } from './middleware/auth.js';
+import { isValidThemeOptions, loadSettings, loadSiteSettings, loadAppearanceOptions, normalizeFrontendWsTimeoutMinutes, normalizeLongHistoryPoints, saveThemeOptions, setDebug, debug, setSettingsRootSecret } from './utils/settings.js';
+import { omitNullLossProbeFields, projectShowFields } from './handlers/dashboard.js';
+import { checkAuth, verifyAppPasswordAccess, simpleAuthResponse } from './middleware/auth.js';
 import { getServerDetail, getMetricsHistoryCache, setMetricsHistoryCache, getCacheDuration } from './utils/cache.js';
 import { AppError, createSuccessResponse, createUnauthorizedResponse, createBadRequestResponse, createNotFoundResponse, createErrorResponse, createPayloadTooLargeResponse, createMethodNotAllowedResponse } from './utils/errors.js';
 import { applySecurityHeaders, deriveSecret, memoryRateLimit, memoryRatePeek, clientIp, tooManyRequestsResponse, readJsonLimited, BodyTooLargeError, sha256Hex } from './utils/security.js';
@@ -120,7 +120,7 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
   }
   const isLoggedIn = await checkAuth(request, env, sys);
   // App 口令与登录态等价，只放宽只读范围：私有站点、隐藏服务器与超过 24 小时的历史。
-  const canViewPrivate = isLoggedIn || hasAppPasswordAccess(request, sys);
+  const canViewPrivate = isLoggedIn || await verifyAppPasswordAccess(request, sys);
   
   if (sys.is_public !== 'true' && !canViewPrivate) {
     return simpleAuthResponse();
@@ -140,12 +140,16 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
     ? Number(normalizeLongHistoryPoints(sys.long_history_points))
     : null;
 
-  const cached = getMetricsHistoryCache(id, clampedHours, columns, longHistoryPoints);
+  // Cache is keyed by visibility class so a private/full history response
+  // can never be replayed to a public caller (or vice versa) (#11/#17).
+  const visibilityKey = canViewPrivate ? 'private' : `public:${sys.show_three_net_details === 'true'}`;
+  const cacheColumns = `${columns}|${visibilityKey}`;
+  const projectHistory = rows => Array.isArray(rows)
+    ? rows.map(row => omitNullLossProbeFields(projectShowFields({ ...row }, sys, canViewPrivate)))
+    : rows;
+  const cached = getMetricsHistoryCache(id, clampedHours, cacheColumns, longHistoryPoints);
   if (cached && Date.now() - cached.timestamp < cacheDuration) {
-    const cachedData = Array.isArray(cached.data)
-      ? cached.data.map(omitNullLossProbeFields)
-      : cached.data;
-    return createSuccessResponse(cachedData, { 'X-Cache': 'HIT' });
+    return createSuccessResponse(projectHistory(cached.data), { 'X-Cache': 'HIT' });
   }
   
   let data;
@@ -181,10 +185,8 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
     throw e;
   }
   
-  const sanitizedData = Array.isArray(data)
-    ? data.map(omitNullLossProbeFields)
-    : data;
-  setMetricsHistoryCache(id, clampedHours, columns, sanitizedData, longHistoryPoints);
+  const sanitizedData = projectHistory(data);
+  setMetricsHistoryCache(id, clampedHours, cacheColumns, sanitizedData, longHistoryPoints);
   
   return createSuccessResponse(sanitizedData, { 'X-Cache': 'MISS' });
 }
@@ -192,6 +194,7 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
 export default {
   async fetch(request, env, ctx) {
     setDebug(env.DEBUG);
+    setSettingsRootSecret(env.API_SECRET);
 
     const url = new URL(request.url);
     const method = request.method;
@@ -201,30 +204,92 @@ export default {
     // rewrite JS/CSS types so browsers execute them.
     // v79: backup worker has no ASSETS binding; serve frontend assets from D1 backup_assets
     if ((method === 'GET' || method === 'HEAD') && !env.ASSETS && env.DB && (/^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)||/^\/(favicon\.ico|favicon\.png|manifest\.json)$/.test(path))) {
+      // Backup assets (#16): metadata first (chunk lengths only), then fetch
+      // just the base64 chunks overlapping the requested byte range. HEAD
+      // never reads chunk data; full GETs stream chunk by chunk instead of
+      // decoding the whole asset (splash videos are megabytes) in memory.
       try {
-        const rows = await env.DB.prepare('SELECT content_type,data FROM backup_assets WHERE path=? ORDER BY idx').bind(path).all();
-        const list = rows && rows.results;
-        if (list && list.length) {
-          const b64 = list.map(r => r.data).join('');
-          const bin = atob(b64); const bytes = new Uint8Array(bin.length);
-          for (let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
-          const headers = new Headers({'Content-Type': list[0].content_type || 'application/octet-stream','X-Content-Type-Options':'nosniff','Accept-Ranges':'bytes','Cache-Control':(path.startsWith('/static/')||url.searchParams.has('v'))?'public, max-age=31536000, immutable':'public, max-age=86400'});
+        const meta = await env.DB.prepare(
+          'SELECT idx, content_type, LENGTH(data) AS b64_len FROM backup_assets WHERE path = ? ORDER BY idx'
+        ).bind(path).all();
+        const chunks = (meta && meta.results) || [];
+        if (chunks.length) {
+          // Decoded size per chunk; only the final chunk may carry padding,
+          // which we learn from its tail when needed for exact totals.
+          const chunkBytes = chunks.map(c => Math.floor(Number(c.b64_len || 0) / 4) * 3);
+          let total = chunkBytes.reduce((a, b) => a + b, 0);
+          const lastIdx = chunks[chunks.length - 1].idx;
+          const tailRow = await env.DB.prepare(
+            'SELECT substr(data, -2) AS tail FROM backup_assets WHERE path = ? AND idx = ?'
+          ).bind(path, lastIdx).first();
+          const tail = String(tailRow?.tail || '');
+          if (tail.endsWith('==')) total -= 2;
+          else if (tail.endsWith('=')) total -= 1;
+          chunkBytes[chunkBytes.length - 1] -= (tail.endsWith('==') ? 2 : tail.endsWith('=') ? 1 : 0);
+
+          const headers = new Headers({
+            'Content-Type': chunks[0].content_type || 'application/octet-stream',
+            'X-Content-Type-Options': 'nosniff',
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': (path.startsWith('/static/') || url.searchParams.has('v'))
+              ? 'public, max-age=31536000, immutable' : 'public, max-age=86400',
+            'ETag': `W/"${chunks.length}-${total}"`
+          });
+          if (request.headers.get('If-None-Match') === headers.get('ETag')) {
+            return new Response(null, { status: 304, headers });
+          }
+
+          let start = 0;
+          let end = total - 1;
+          let status = 200;
           const range = request.headers.get('Range');
           const m = range && range.match(/^bytes=(\d*)-(\d*)$/);
           if (m && (m[1] || m[2])) {
-            let s, e;
-            if (!m[1]) { const suffix = Math.min(+m[2], bytes.length); s = bytes.length - suffix; e = bytes.length - 1; }
-            else { s = +m[1]; e = m[2] ? Math.min(+m[2], bytes.length - 1) : bytes.length - 1; }
-            if (s > e || s >= bytes.length) {
-              headers.set('Content-Range', `bytes */${bytes.length}`);
+            if (!m[1]) {
+              const suffix = Math.min(Number(m[2]), total);
+              start = total - suffix;
+            } else {
+              start = Number(m[1]);
+              end = m[2] ? Math.min(Number(m[2]), total - 1) : total - 1;
+            }
+            if (start > end || start >= total) {
+              headers.set('Content-Range', `bytes */${total}`);
               return new Response(null, { status: 416, headers });
             }
-            headers.set('Content-Range',`bytes ${s}-${e}/${bytes.length}`); headers.set('Content-Length',String(e-s+1));
-            return new Response(method==='HEAD'?null:bytes.slice(s,e+1),{status:206,headers}); }
-          headers.set('Content-Length',String(bytes.length));
-          return new Response(method==='HEAD'?null:bytes,{status:200,headers});
+            status = 206;
+            headers.set('Content-Range', `bytes ${start}-${end}/${total}`);
+          }
+          headers.set('Content-Length', String(Math.max(0, end - start + 1)));
+          if (method === 'HEAD' || total === 0) {
+            return new Response(null, { status, headers });
+          }
+
+          // Locate overlapping chunks by cumulative decoded offsets.
+          const offsets = [];
+          let acc = 0;
+          for (const size of chunkBytes) { offsets.push(acc); acc += size; }
+          const wanted = chunks
+            .map((chunk, i) => ({ idx: chunk.idx, offset: offsets[i], size: chunkBytes[i] }))
+            .filter(c => c.offset + c.size > start && c.offset <= end);
+          const db = env.DB;
+          const stream = new ReadableStream({
+            async pull(controller) {
+              const next = wanted.shift();
+              if (!next) { controller.close(); return; }
+              const row = await db.prepare(
+                'SELECT data FROM backup_assets WHERE path = ? AND idx = ?'
+              ).bind(path, next.idx).first();
+              const bin = atob(String(row?.data || ''));
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              const sliceStart = Math.max(0, start - next.offset);
+              const sliceEnd = Math.min(bytes.length, end - next.offset + 1);
+              controller.enqueue(bytes.slice(sliceStart, sliceEnd));
+            }
+          });
+          return new Response(stream, { status, headers });
         }
-      } catch(e) {}
+      } catch (e) {}
       return new Response(JSON.stringify({error:'not_found',path}),{status:404,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
     }
     if ((method === 'GET' || method === 'HEAD') && env.ASSETS && (/^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)||/^\/(favicon\.ico|favicon\.png|manifest\.json)$/.test(path))) {
@@ -245,10 +310,39 @@ export default {
         } else {
           headers.set('Cache-Control', 'public, max-age=86400');
         }
+        headers.set('Accept-Ranges', 'bytes');
+        // Workers Assets ignores Range; slice here so video seeks do not
+        // re-download the whole file (#16).
+        const range = method === 'GET' ? request.headers.get('Range') : null;
+        const rm = range && range.match(/^bytes=(\d*)-(\d*)$/);
+        if (rm && (rm[1] || rm[2]) && assetRes.status === 200) {
+          const buf = await assetRes.arrayBuffer();
+          const total = buf.byteLength;
+          let s, e;
+          if (!rm[1]) { const suffix = Math.min(+rm[2], total); s = total - suffix; e = total - 1; }
+          else { s = +rm[1]; e = rm[2] ? Math.min(+rm[2], total - 1) : total - 1; }
+          if (s > e || s >= total) {
+            headers.set('Content-Range', `bytes */${total}`);
+            headers.set('Content-Length', '0');
+            return new Response(null, { status: 416, headers });
+          }
+          headers.set('Content-Range', `bytes ${s}-${e}/${total}`);
+          headers.set('Content-Length', String(e - s + 1));
+          return new Response(buf.slice(s, e + 1), { status: 206, headers });
+        }
         return new Response(method === 'HEAD' ? null : assetRes.body, { status: assetRes.status, headers });
       }
       // v79 audit#2: missing asset must 404, not SPA-fallback HTML (masked backup entry bug)
       return new Response(JSON.stringify({error:'not_found',path}),{status:404,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+    }
+
+    // Scanner/probe paths never reach the SPA fallback (#25).
+    if (/^\/(\.env|\.git|\.svn|\.aws|wp-admin|wp-login\.php|phpmyadmin|\.well-known\/(?!security\.txt))/.test(path) ||
+        /\.(env|git|sql|bak|old|swp)$/i.test(path)) {
+      return new Response(JSON.stringify({ error: 'not_found', code: 404 }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+      });
     }
 
     const corsAllowedOrigins = getCorsAllowedOrigins(env);
@@ -296,11 +390,23 @@ export default {
     }
     // Public API rate limit (per IP, generous for dashboard polling) and
     // app-password failure gate.
-    if (isApiRequest && path !== '/api/ws') {
-      const limit = path === '/api/history/all' ? 120 : 600;
+    if ((isApiRequest && path !== '/api/ws') || path === '/theme' ||
+        path === '/updateDatabase' || path === '/clearHistory') {
+      // Per-path caps sized to real dashboard polling, plus a global
+      // per-IP ceiling across API paths (#14). /update agent reporting is
+      // authenticated separately and not counted here.
+      const PATH_LIMITS = {
+        '/api/history/all': 60, '/api/servers': 300, '/api/server': 300,
+        '/api/config': 120, '/theme': 60, '/admin/api': 600,
+        '/updateDatabase': 10, '/clearHistory': 10
+      };
+      const limit = PATH_LIMITS[path] ?? 300;
       const rl = memoryRateLimit(`api:${clientIp(request)}:${path}`, limit, 60000);
-      if (!rl.allowed) {
-        return applySecurityHeaders(applyCors(tooManyRequestsResponse(rl.retryAfterSeconds), request, corsAllowedOrigins), { noStore: true });
+      const globalRl = memoryRateLimit(`api-global:${clientIp(request)}`, 1200, 60000);
+      if (!rl.allowed || !globalRl.allowed) {
+        const retry = Math.max(rl.retryAfterSeconds, globalRl.retryAfterSeconds);
+        return applySecurityHeaders(applyCors(tooManyRequestsResponse(retry), request, corsAllowedOrigins),
+          { noStore: true, secure: url.protocol === 'https:' });
       }
     }
 
@@ -315,8 +421,8 @@ export default {
     let setTurnstileVerified = false;
     let sys = null;
     if (isApiRequest && request.headers.get('X-App-Password')) {
-      sys = await loadSiteSettings(env.DB);
-      if (sys.app_password && !hasAppPasswordAccess(request, sys)) {
+      sys = await loadSiteSettings(env.DB, { epochCheck: true, env });
+      if (sys.app_password && !await verifyAppPasswordAccess(request, sys)) {
         const failKey = `app-password-fail:${clientIp(request)}`;
         const rl = memoryRateLimit(failKey, 20, 15 * 60000);
         if (!rl.allowed) {
@@ -326,14 +432,14 @@ export default {
     }
 
     if (isApiRequest && !isTurnstileBypassed(path)) {
-      sys = await loadSiteSettings(env.DB);
+      sys = await loadSiteSettings(env.DB, { epochCheck: true, env });
       const turnstileEnabled = sys.turnstile_enabled === 'true';
       const turnstileSecretKey = sys.turnstile_secret_key || '';
       
       // 全局 Turnstile 验证：仅 turnstile_enabled 开启时拦截所有 API 请求
       // turnstile_login_enabled 仅在登录时验证，不在此处拦截
       // 携带正确 App 访问口令的第三方客户端放行；登录处的 Turnstile 校验同样可由 App 口令绕过。
-      if (turnstileEnabled && !hasAppPasswordAccess(request, sys)) {
+      if (turnstileEnabled && !await verifyAppPasswordAccess(request, sys)) {
         const hasValidCookie = await isTurnstileVerified(request, env, sys);
         
         if (!hasValidCookie) {
@@ -352,13 +458,13 @@ export default {
 
     async function ensureSiteSettings() {
       if (!sys) {
-        sys = await loadSiteSettings(env.DB);
+        sys = await loadSiteSettings(env.DB, { epochCheck: true, env });
       }
       return sys;
     }
 
     async function ensureFullSettings() {
-      sys = await loadSettings(env.DB);
+      sys = await loadSettings(env.DB, { epochCheck: true, env });
       return sys;
     }
 
@@ -367,7 +473,7 @@ export default {
       { method: 'GET', path: '/update', handler: () => handleUpdateWebSocketUpgrade(request, env) },
       { method: 'GET', path: '/__do/health', handler: async () => {
         await ensureSiteSettings();
-        if (!await checkAuth(request, env, sys) && !hasAppPasswordAccess(request, sys)) {
+        if (!await checkAuth(request, env, sys) && !await verifyAppPasswordAccess(request, sys)) {
           return simpleAuthResponse();
         }
         if (!env.METRICS_BROADCASTER) {
@@ -403,7 +509,7 @@ export default {
         const remoteVersion = isLoggedIn ? await getRemoteVersion() : null;
 
         return createSuccessResponse({
-          version: CURRENT_VERSION, koala_version: 'v81',
+          version: CURRENT_VERSION, koala_version: 'v82',
           ...(isLoggedIn ? {
             last_workers_version: remoteVersion?.workers || null,
             last_agent_version: remoteVersion?.agent || null
@@ -412,6 +518,8 @@ export default {
           authorization: isLoggedIn,
           turnstile_enabled: turnstileEnabled,
           turnstile_login_enabled: turnstileEnabled || turnstileLoginEnabled,
+          turnstile_login_ready: Boolean(sys.turnstile_site_key && sys.turnstile_secret_key),
+          setup_required: !sys.password,
           turnstile_site_key: sys.turnstile_site_key || '',
           custom_ct_name: sys.custom_ct_name || '电信',
           custom_cu_name: sys.custom_cu_name || '联通',
@@ -535,7 +643,7 @@ export default {
         const isApi = path.startsWith('/api/') || path.startsWith('/admin/api') ||
           path === '/update' || path === '/clearHistory' || path === '/updateDatabase';
         return applySecurityHeaders(applyCors(response, request, corsAllowedOrigins),
-          { noStore: isApi });
+          { noStore: isApi, secure: url.protocol === 'https:' });
       }
     }
 
@@ -555,10 +663,11 @@ export default {
     }
     const fullSettings = await loadSettings(env.DB);
     const frontendResponse = await serveFrontend(request, env, fullSettings);
-    return applySecurityHeaders(applyCors(frontendResponse, request, corsAllowedOrigins));
+    return applySecurityHeaders(applyCors(frontendResponse, request, corsAllowedOrigins), { secure: url.protocol === 'https:' });
   },
 
   async scheduled(event, env, ctx) {
+    setSettingsRootSecret(env.API_SECRET);
     // Unified cron (v81 #4): a single */1 trigger drives everything.
     // Any legacy extra trigger (e.g. hourly from an old deploy) is treated
     // as the same minute job and deduped, never double-run.
@@ -582,24 +691,41 @@ export default {
       }
     };
 
-    if (minute === 0) {
-      // Weekly rotation with catch-up: weeklyCleanup is idempotent per week
-      // and rotates late if Sunday 00:00 was missed.
+    // Weekly rotation with catch-up + compensation (#18): attempted on the
+    // hour and half hour; weeklyCleanup is marker-idempotent and takes a
+    // D1 lock, so main+backup racing the same week rotate exactly once and
+    // a missed Sunday 00:00 rotates at the next attempt instead of never.
+    if (minute === 0 || minute === 30) {
       await run('weeklyCleanup', () =>
         weeklyCleanup(env.DB, { now: now.getTime(), force: day === 0 && hour === 0 }));
     }
 
-    if (day === 0 && hour === 0 && minute < 5) {
+    const rotationSkipWindow = day === 0 && hour === 0 && minute < 5;
+    const siteSettings = rotationSkipWindow && minute % 15 !== 0
+      ? null
+      : await loadSiteSettings(env.DB, {
+          forceRefresh: !!env.METRICS_BROADCASTER && minute % 2 === 0,
+          env
+        });
+    // Double-notify prevention (#18): only the primary deployment sends
+    // scheduled notifications. env.NOTIFY_ROLE wins; otherwise the
+    // notify_role setting (default primary; parent flips the backup
+    // deployment's D1 row to 'secondary').
+    const notifyRole = env.NOTIFY_ROLE || siteSettings?.notify_role || 'primary';
+    const isPrimaryNotifier = notifyRole !== 'secondary';
+
+    if (!isPrimaryNotifier) {
+      debug('[Cron] notify_role=secondary，跳過排程通知');
+    } else if (rotationSkipWindow) {
       debug('[Cron] 每周日0:00-0:05表轮换期间，跳过离线节点检测');
     } else {
-      const siteSettings = await loadSiteSettings(env.DB, {
-        forceRefresh: !!env.METRICS_BROADCASTER && minute % 2 === 0
-      });
       await run('checkOfflineNodes', () => checkOfflineNodes(env.DB, { siteSettings }));
       await run('checkResourceAlerts', () => checkResourceAlerts(env, { siteSettings }));
     }
 
-    if (minute === 0) {
+    // Expiry notices: hourly plus quarter-hour compensation for a missed
+    // hour; the date+content dedupe claim inside prevents repeats.
+    if (isPrimaryNotifier && minute % 15 === 0) {
       await run('checkExpiringServers', () =>
         checkExpiringServers(env.DB, { scheduled: true, now: now.getTime() }));
     }

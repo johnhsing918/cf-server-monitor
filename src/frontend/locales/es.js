@@ -50,6 +50,8 @@ export default {
   continueConnection: 'Continuar',
   online: 'En línea',
   offline: 'Desconectado',
+  staleData: 'Datos desactualizados; se muestra la última actualización correcta',
+  staleAgeSuffix: 's atrás',
   noServer: 'No hay servidores disponibles, agrégalos en',
   noServerSuffix: '',
   backToAdmin: 'Panel de administración',

@@ -628,7 +628,8 @@ import DeleteServerModal from './components/DeleteServerModal.vue'
 import CopyCommandModal from './components/CopyCommandModal.vue'
 import AutoDiscoveryCommandModal from './components/AutoDiscoveryCommandModal.vue'
 import { adminApi, login, logout as apiLogout, upgradeDatabase, clearHistory, fetchConfig } from '../../utils/api'
-import { http, DEFAULT_REQUEST_TIMEOUT_MS } from '../../utils/http.js'
+import { http, DEFAULT_REQUEST_TIMEOUT_MS, hasAdminSessionHint, purgeLegacyJwt, setAdminSessionHint } from '../../utils/http.js'
+import { sensitiveSettingsChanged } from '../../utils/reauth.js'
 import { createPasskeyLoginOptions } from '../../utils/passkeyLogin.js'
 import { hasMultipleApiBases, getApiBases } from '../../utils/config.js'
 import { copyTextToClipboard } from '../../utils/clipboard.js'
@@ -962,7 +963,10 @@ const syncApiIndexQuery = () => {
   })
 }
 
-const adminApiForSite = (data) => adminApi(data, selectedApiIndex.value)
+const adminApiForSite = (data, options) => adminApi(data, selectedApiIndex.value, options)
+// Snapshot of settings as loaded, to tell a sensitive change apart
+// from echoing unchanged loaded secrets back on save (v82 re-auth).
+let loadedSettingsSnapshot = null
 
 const isLoggedIn = ref(false)
 const loginForm = ref({ username: '', password: '' })
@@ -1040,7 +1044,19 @@ const settings = ref({
   ua: 'cfsm',
   app_password: ''
 })
-const apiSecret = ref('')
+// Per-server agent secrets for install commands, fetched on demand via
+// get_agent_secret (the global api_secret is never returned by the
+// backend). Keyed by server id; 'auto-discovery' holds the derived
+// secret for id-less auto-discovery installs.
+const agentSecretCache = ref({})
+const agentSecretErrors = ref({})
+const agentSecretPending = new Map()
+// Secrets are per-site; never reuse them across API bases.
+watch(selectedApiIndex, () => {
+  agentSecretCache.value = {}
+  agentSecretErrors.value = {}
+  agentSecretPending.clear()
+})
 const cacheRefreshing = ref(false)
 const savedAutoDiscovery = ref(false)
 const changeAdminPassword = ref(false)
@@ -1069,7 +1085,7 @@ const { visibility: passwordVisible, toggle: togglePassword } = usePasswordVisib
 
 const {
   turnstileEnabled, turnstileLoginEnabled, turnstileSiteKey,
-  turnstileToken, turnstileVerified,
+  turnstileToken, turnstileVerified, turnstileLoginReady,
   hasSharedTurnstileVerified, loadTurnstileConfig: loadTurnstileConfigBase,
   renderTurnstile, resetTurnstile, clearTurnstile
 } = useTurnstile()
@@ -1329,6 +1345,8 @@ const copyServerSpec = async ({ key, text } = {}) => {
 
 const completeLogin = async () => {
   loginForm.value.password = ''
+  purgeLegacyJwt()
+  setAdminSessionHint(true)
   isLoggedIn.value = true
   syncApiIndexQuery()
   clearTurnstile()
@@ -1400,8 +1418,8 @@ const handlePasskeyLogin = async () => {
       action: 'passkey_login_verify', challengeId: prepared.challengeId, credential
     }, apiIndex, { autoRedirect: false, timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS })
     if (context !== passkeyLoginContext) return
-    if (result.error || !result.data?.token) throw new Error(result.error || 'authentication')
-    localStorage.setItem(STORAGE.JWT_TOKEN, result.data.token)
+    if (result.error) throw new Error(result.error || 'authentication')
+    // Session cookie is set by the backend; no token is stored (v82).
     await completeLogin()
   } catch (error) {
     if (context !== passkeyLoginContext) return
@@ -1430,8 +1448,11 @@ const logout = async () => {
 }
 
 const checkLoginStatus = () => {
-  const token = localStorage.getItem(STORAGE.JWT_TOKEN)
-  return !!token || appConfig?.authorization === true
+  purgeLegacyJwt()
+  // HttpOnly cookie cannot be read here; /api/config authorization
+  // (cookie-backed) or this tab's login hint decides. A stale hint
+  // is cleared by the first 401.
+  return hasAdminSessionHint() || appConfig?.authorization === true
 }
 
 const initAdmin = async () => {
@@ -1460,7 +1481,7 @@ const loadTurnstileConfig = async () => {
   const ready = await loadTurnstileConfigBase(apiIndex, isMultipleMode.value, loginError)
   if (version !== loginConfigRequestVersion || apiIndex !== selectedApiIndex.value) return
   loginConfigReady.value = ready
-  if (turnstileSiteKey.value && (turnstileLoginEnabled.value || (turnstileEnabled.value && !turnstileVerified.value))) {
+  if (turnstileSiteKey.value && (turnstileLoginEnabled.value || (turnstileEnabled.value && !turnstileVerified.value) || (turnstileLoginReady.value && turnstileLoginEnabled.value))) {
     await nextTick()
     renderTurnstile('#admin-turnstile-container', turnstileSiteKey.value)
   }
@@ -1591,9 +1612,9 @@ const loadSettings = async () => {
         ua: settingsData.ua || 'cfsm',
         app_password: settingsData.app_password || ''
       }
+      loadedSettingsSnapshot = { ...settings.value, password: '', jwt_secret: '' }
       applyMikusThemeOptions(settingsData.theme_options)
       changeAdminPassword.value = !settings.value.password_configured || !String(settings.value.username || '').trim()
-      apiSecret.value = data.api_secret || ''
       // 只有已保存到服务端的自动发现开关才提供复制安装命令，避免复制出当前并未生效的命令
       savedAutoDiscovery.value = settings.value.auto_discovery
     }
@@ -1800,8 +1821,11 @@ const saveSettings = async () => {
   }
 
   try {
-    const result = await adminApiForSite(data)
-    if (!result.error) {
+    const reauth = sensitiveSettingsChanged(loadedSettingsSnapshot, data.settings)
+    const result = await adminApiForSite(data, { reauth })
+    if (result.cancelled) {
+      saveResult.value = { success: false, error: trans.value.cancel || 'Cancelled' }
+    } else if (!result.error) {
       saveResult.value = { success: true }
       applyMikusThemeOptions(themeOptionsResult.value)
       clearAdminPasswordInputs()
@@ -1893,9 +1917,48 @@ const addServer = async () => {
   }
 }
 
+const fetchAgentSecret = async (serverId) => {
+  const key = String(serverId || '')
+  if (!key) return ''
+  if (agentSecretCache.value[key]) return agentSecretCache.value[key]
+  if (agentSecretPending.has(key)) return agentSecretPending.get(key)
+  const pending = (async () => {
+    try {
+      const result = await adminApiForSite({ action: 'get_agent_secret', id: key })
+      const secret = result?.data?.agent_secret || ''
+      if (result?.error || !secret) throw new Error(result?.error || 'agent secret unavailable')
+      agentSecretCache.value = { ...agentSecretCache.value, [key]: secret }
+      const errors = { ...agentSecretErrors.value }
+      delete errors[key]
+      agentSecretErrors.value = errors
+      return secret
+    } catch (e) {
+      agentSecretErrors.value = { ...agentSecretErrors.value, [key]: e?.message || 'agent secret unavailable' }
+      return ''
+    } finally {
+      agentSecretPending.delete(key)
+    }
+  })()
+  agentSecretPending.set(key, pending)
+  return pending
+}
+
+// Sync command builders read the cache; a missing secret shows an
+// honest placeholder (never an empty -secret= that would silently
+// produce a broken install) and kicks off the fetch.
+const agentSecretForCommand = (serverId) => {
+  const key = String(serverId || '')
+  const cached = agentSecretCache.value[key]
+  if (cached) return cached
+  if (!agentSecretErrors.value[key]) void fetchAgentSecret(key)
+  return agentSecretErrors.value[key]
+    ? '<agent-secret-unavailable>'
+    : '<loading-agent-secret>'
+}
+
 const getInstallCommand = (serverId) => {
   const HOST = selectedApiBase.value
-  return `curl -sL ${HOST}/install.sh | bash -s install -id=${serverId} -secret='${apiSecret.value}' -url=${HOST}/update`
+  return `curl -sL ${HOST}/install.sh | bash -s install -id=${serverId} -secret='${agentSecretForCommand(serverId)}' -url=${HOST}/update`
 }
 
 const resolveServerPingNode = (server, field) => {
@@ -1962,6 +2025,7 @@ const copyCmd = (serverId) => {
   autoUpdate.value = server?.auto_update === '1' || server?.auto_update === 1 || server?.auto_update === true
   copiedCmd.value = false
   showCopyModal.value = true
+  void fetchAgentSecret(serverId)
 }
 
 // 站点 UA 不是默认值时，安装命令必须带上：否则首次上报就会被 /update 的防火墙规则拦截，
@@ -1981,7 +2045,7 @@ const getCustomInstallCommand = () => buildCustomInstallCommand({
   pingSource: pingSource.value,
   autoUpdate: autoUpdate.value,
   serverId: copyServerId.value,
-  secret: apiSecret.value,
+  secret: agentSecretForCommand(copyServerId.value),
   ua: installUserAgent(),
   trans: trans.value
 })
@@ -1995,7 +2059,7 @@ const getAutoDiscoveryInstallCommand = () => buildAutoDiscoveryInstallCommand({
   instance: autoDiscoveryInstance.value,
   version: autoDiscoveryVersion.value,
   autoUpdate: autoDiscoveryAutoUpdate.value,
-  secret: apiSecret.value,
+  secret: agentSecretForCommand('auto-discovery'),
   ua: installUserAgent(),
   trans: trans.value
 })
@@ -2008,6 +2072,7 @@ const openAutoDiscoveryModal = () => {
 
   autoDiscoveryCopied.value = false
   showAutoDiscoveryModal.value = true
+  void fetchAgentSecret('auto-discovery')
 }
 
 const closeAutoDiscoveryModal = () => {
@@ -2015,6 +2080,10 @@ const closeAutoDiscoveryModal = () => {
 }
 
 const copyAutoDiscoveryCmd = async () => {
+  if (!await fetchAgentSecret('auto-discovery')) {
+    alertMessage.value = trans.value.operationFailed
+    return
+  }
   const copied = await copyTextToClipboard(getAutoDiscoveryInstallCommand())
   if (!copied) {
     alertMessage.value = trans.value.httpsRequired
@@ -2028,6 +2097,10 @@ const copyAutoDiscoveryCmd = async () => {
 }
 
 const copyCustomCmd = async () => {
+  if (!await fetchAgentSecret(copyServerId.value)) {
+    alertMessage.value = trans.value.operationFailed
+    return
+  }
   const cmd = getCustomInstallCommand()
   const copied = await copyTextToClipboard(cmd)
   if (!copied) {
