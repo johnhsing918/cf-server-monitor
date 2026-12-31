@@ -64,6 +64,9 @@ function withoutPrivateServerFields(server) {
   delete item.history_partition_id;
   delete item.rx_correction;
   delete item.tx_correction;
+  // v80 #11 trim internal config not needed by public panel
+  for (const f of ['interface','collect_interval','report_interval','wss_report_interval','connection_mode','ping_mode','custom_ct','custom_cu','custom_cm','custom_bd','node_1','node_2','node_3','node_4','traffic_alert_percent','traffic_alert_state','offline_notify_disabled','is_hidden','sort_order','auto_renewal']) delete item[f];
+  const bt=Number(item.boot_time||0); if(bt>0) item.boot_time=String(Math.floor(bt/60000)*60000); // v80 #16 align main/backup
   return normalizePublicIpFields(item);
 }
 function fixTimestamp(server){
@@ -86,7 +89,7 @@ function normalizeLatestReportSample(sample) {
 function normalizeLatestReportUpdate(update) {
   if (!update || !Array.isArray(update.samples)) return null;
 
-  const samples = update.samples
+  const samples = update.samples.slice(-8) // v80 #4 cap align main/backup
     .map(normalizeLatestReportSample)
     .filter(Boolean);
   if (samples.length === 0) return null;
@@ -229,7 +232,7 @@ export async function handleServersAPI(request, env, sys) {
   markFrontendRealtimeActive();
   
   const results = (await getAllServers(env.DB, canViewPrivate)).map(withoutPrivateServerFields);
-  const shouldIncludeLatencyHistory = sys.show_three_net_details === 'true';
+  const shouldIncludeLatencyHistory = true; // v80 #2 arena median needs series regardless of three-net toggle
   
   const serverIds = results.map(server => server.id).filter(Boolean);
   const [latestMetricsMap, realtimeState, latencyHistory] = await Promise.all([

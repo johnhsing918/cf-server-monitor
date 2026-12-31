@@ -194,7 +194,7 @@ export default {
     // Koala fork: assets uploaded via API may carry octet-stream MIME;
     // rewrite JS/CSS types so browsers execute them.
     // v79: backup worker has no ASSETS binding; serve frontend assets from D1 backup_assets
-    if ((method === 'GET' || method === 'HEAD') && !env.ASSETS && env.DB && /^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)) {
+    if ((method === 'GET' || method === 'HEAD') && !env.ASSETS && env.DB && (/^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)||/^\/(favicon\.ico|favicon\.png|manifest\.json)$/.test(path))) {
       try {
         const rows = await env.DB.prepare('SELECT content_type,data FROM backup_assets WHERE path=? ORDER BY idx').bind(path).all();
         const list = rows && rows.results;
@@ -214,7 +214,7 @@ export default {
       } catch(e) {}
       return new Response(JSON.stringify({error:'not_found',path}),{status:404,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
     }
-    if ((method === 'GET' || method === 'HEAD') && env.ASSETS && /^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)) {
+    if ((method === 'GET' || method === 'HEAD') && env.ASSETS && (/^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)||/^\/(favicon\.ico|favicon\.png|manifest\.json)$/.test(path))) {
       const assetRes = await env.ASSETS.fetch(method === 'HEAD' ? new Request(request.url, { method: 'GET', headers: request.headers }) : request);
       if (assetRes.ok) {
         const headers = new Headers(assetRes.headers);
@@ -364,7 +364,7 @@ export default {
         const remoteVersion = isLoggedIn ? await getRemoteVersion() : null;
 
         return createSuccessResponse({
-          version: CURRENT_VERSION,
+          version: CURRENT_VERSION, koala_version: 'v80',
           ...(isLoggedIn ? {
             last_workers_version: remoteVersion?.workers || null,
             last_agent_version: remoteVersion?.agent || null
@@ -507,7 +507,7 @@ export default {
     }
 
     // v79 audit#2: unknown API / file-like paths 404 JSON; only SPA routes serve frontend
-    if (path.startsWith('/api/') || path.startsWith('/admin/api') || /\.[a-z0-9]{1,8}$/i.test(path)) {
+    if (path.startsWith('/api/') || path.startsWith('/admin/api') || /\.[a-z0-9]{1,8}$/i.test(path) || !(path==='/'||path==='/admin'||/^\/server\/[^/]+$/.test(path))) { // v80 #10 SPA only known routes
       return applyCors(createNotFoundResponse(), request, corsAllowedOrigins);
     }
     const fullSettings = await loadSettings(env.DB);
