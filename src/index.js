@@ -193,6 +193,27 @@ export default {
 
     // Koala fork: assets uploaded via API may carry octet-stream MIME;
     // rewrite JS/CSS types so browsers execute them.
+    // v79: backup worker has no ASSETS binding; serve frontend assets from D1 backup_assets
+    if ((method === 'GET' || method === 'HEAD') && !env.ASSETS && env.DB && /^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)) {
+      try {
+        const rows = await env.DB.prepare('SELECT content_type,data FROM backup_assets WHERE path=? ORDER BY idx').bind(path).all();
+        const list = rows && rows.results;
+        if (list && list.length) {
+          const b64 = list.map(r => r.data).join('');
+          const bin = atob(b64); const bytes = new Uint8Array(bin.length);
+          for (let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+          const headers = new Headers({'Content-Type': list[0].content_type || 'application/octet-stream','X-Content-Type-Options':'nosniff','Accept-Ranges':'bytes','Cache-Control':(path.startsWith('/static/')||url.searchParams.has('v'))?'public, max-age=31536000, immutable':'public, max-age=86400'});
+          const range = request.headers.get('Range');
+          const m = range && range.match(/bytes=(\d+)-(\d*)/);
+          if (m) { const s=+m[1], e=m[2]?Math.min(+m[2],bytes.length-1):bytes.length-1;
+            headers.set('Content-Range',`bytes ${s}-${e}/${bytes.length}`); headers.set('Content-Length',String(e-s+1));
+            return new Response(method==='HEAD'?null:bytes.slice(s,e+1),{status:206,headers}); }
+          headers.set('Content-Length',String(bytes.length));
+          return new Response(method==='HEAD'?null:bytes,{status:200,headers});
+        }
+      } catch(e) {}
+      return new Response(JSON.stringify({error:'not_found',path}),{status:404,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+    }
     if ((method === 'GET' || method === 'HEAD') && env.ASSETS && /^\/(static|koala|files|mikus|flags|os-icons)\//.test(path)) {
       const assetRes = await env.ASSETS.fetch(method === 'HEAD' ? new Request(request.url, { method: 'GET', headers: request.headers }) : request);
       if (assetRes.ok) {
