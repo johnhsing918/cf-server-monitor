@@ -20,7 +20,7 @@
     var e=cityCache&&cityCache['台灣'];
     if(!e||!e.nodes)return null;
     var at=e.updated_at?Date.parse(e.updated_at):cityAt;
-    if(!at||Date.now()-at>600000)return null; // stale correction data: do not use
+    if(!at||Date.now()-at>1800000)return null; // v79 audit#9: grace 30min, banner after 10min (see below)
     var n=e.nodes.find(function(x){return x.key==='changsha-ct';});
     return (n&&typeof n.ms==='number')?n:null;
   }
@@ -104,6 +104,7 @@
     return new Response(JSON.stringify(data),{status:resp.status,statusText:resp.statusText,headers:resp.headers});
   }
   window.fetch=function(input,init){
+    if(location.hash.indexOf('admin')!==-1)return origFetch.apply(this,arguments); // audit#6 admin untouched
     var url=typeof input==='string'?input:(input&&input.url)||'';
     var p=origFetch.apply(this,arguments);
     var isServers=url.indexOf('/api/servers')!==-1;
@@ -148,7 +149,9 @@
     });
   };
   loadCity();
-  setInterval(loadCity,120000); // keep correction fresh on long-open pages
+  setInterval(loadCity,120000);
+  // v79 audit#9: visible notice when correction data stale, instead of silent 276ms jump
+  setInterval(function(){try{var e=cityCache&&cityCache['台灣'];var at=e&&e.updated_at?Date.parse(e.updated_at):cityAt;var stale=!at||Date.now()-at>600000;var b=document.getElementById('koala-ct-stale');if(stale&&!b){b=document.createElement('div');b.id='koala-ct-stale';b.textContent='⚠ 台灣電信延遲校正數據已過期，顯示值可能偏高（真實約 28ms）';b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:99999;background:rgba(60,20,20,.92);color:#fecaca;padding:8px 14px;border-radius:999px;font-size:12px;border:1px solid rgba(248,113,113,.5)';document.body.appendChild(b);}else if(!stale&&b)b.remove();}catch(e){}},30000); // keep correction fresh on long-open pages
   // Detail pages may never fetch /api/servers, leaving WS samples unmapped;
   // learn id->name once if we do not know the Taiwan id yet.
   var knownTW=Object.keys(idName).some(function(k){return idName[k]==='台灣';});
@@ -160,7 +163,7 @@
 })();
 // Koala v49 premium minimal
 (function(){if(window.__koalaV49)return;window.__koalaV49=1;
-var _MO=window.MutationObserver;window.MutationObserver=function(cb){var t=null,q=[];return new _MO(function(m,o){q.push([m,o]);if(t)return;t=setTimeout(function(){t=null;var a=q;q=[];a.forEach(function(x){try{cb(x[0],x[1])}catch(e){}});},400);});};
+/* v79 audit#6: global MutationObserver delay removed (affected Vue/admin); koala observers are native + self-throttled where needed */
 var IDS=['koala-visitor','koala-globe','koala-overview','koala-arena','koala-funbar','koala-story','koala-sky','koala-sparkles','koala-top','koala-intro-v37','koala-prepaint'];
 function dedupe(){IDS.forEach(function(id){var all=document.querySelectorAll('#'+id);for(var i=1;i<all.length;i++)all[i].remove();});}
 function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v.parentNode&&v.parentNode.firstElementChild!==v){var a=document.querySelector('.terminal-header,.main-panel,.nav-area,.global-stats');if(a&&a.parentNode===v.parentNode)v.parentNode.insertBefore(v,a);else v.parentNode.insertBefore(v,v.parentNode.firstChild);}}document.addEventListener('DOMContentLoaded',order);[300,1000,2500,5000].forEach(function(ms){setTimeout(order,ms)});})();
@@ -180,7 +183,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
 
 
 // Taiwan flag fix: upstream maps TW -> cn flag; show ROC flag instead.
-(function(){var SRC="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20640%20480%22%3E%3Crect%20width%3D%22640%22%20height%3D%22480%22%20fill%3D%22%23fe0000%22%2F%3E%3Crect%20width%3D%22320%22%20height%3D%22240%22%20fill%3D%22%23000095%22%2F%3E%3Cg%20fill%3D%22%23fff%22%3E%3Cpolygon%20points%3D%22199.6%2C114.4%20238.0%2C120.0%20199.6%2C125.6%22%2F%3E%3Cpolygon%20points%3D%22197.1%2C135.0%20227.5%2C159.0%20191.5%2C144.6%22%2F%3E%3Cpolygon%20points%3D%22184.6%2C151.5%20199.0%2C187.5%20175.0%2C157.1%22%2F%3E%3Cpolygon%20points%3D%22165.6%2C159.6%20160.0%2C198.0%20154.4%2C159.6%22%2F%3E%3Cpolygon%20points%3D%22145.0%2C157.1%20121.0%2C187.5%20135.4%2C151.5%22%2F%3E%3Cpolygon%20points%3D%22128.5%2C144.6%2092.5%2C159.0%20122.9%2C135.0%22%2F%3E%3Cpolygon%20points%3D%22120.4%2C125.6%2082.0%2C120.0%20120.4%2C114.4%22%2F%3E%3Cpolygon%20points%3D%22122.9%2C105.0%2092.5%2C81.0%20128.5%2C95.4%22%2F%3E%3Cpolygon%20points%3D%22135.4%2C88.5%20121.0%2C52.5%20145.0%2C82.9%22%2F%3E%3Cpolygon%20points%3D%22154.4%2C80.4%20160.0%2C42.0%20165.6%2C80.4%22%2F%3E%3Cpolygon%20points%3D%22175.0%2C82.9%20199.0%2C52.5%20184.6%2C88.5%22%2F%3E%3Cpolygon%20points%3D%22191.5%2C95.4%20227.5%2C81.0%20197.1%2C105.0%22%2F%3E%3Ccircle%20cx%3D%22160%22%20cy%3D%22120%22%20r%3D%2236%22%2F%3E%3C%2Fg%3E%3Ccircle%20cx%3D%22160%22%20cy%3D%22120%22%20r%3D%2236%22%20fill%3D%22none%22%20stroke%3D%22%23000095%22%20stroke-width%3D%224%22%2F%3E%3C%2Fsvg%3E";function fix(){document.querySelectorAll('img').forEach(function(img){var alt=(img.getAttribute('alt')||'').toUpperCase();var card=img.closest('.server-card,tr');var txt=card?card.textContent:'';if((alt==='TW'||(alt==='CN'&&txt.includes('台灣')))&&!img.dataset.roc){img.dataset.roc='1';img.src=SRC;img.alt='TW';img.title='台灣';}});}fix();new MutationObserver(fix).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','alt']});setInterval(fix,15000);})();
+(function(){var SRC="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20640%20480%22%3E%3Crect%20width%3D%22640%22%20height%3D%22480%22%20fill%3D%22%23fe0000%22%2F%3E%3Crect%20width%3D%22320%22%20height%3D%22240%22%20fill%3D%22%23000095%22%2F%3E%3Cg%20fill%3D%22%23fff%22%3E%3Cpolygon%20points%3D%22199.6%2C114.4%20238.0%2C120.0%20199.6%2C125.6%22%2F%3E%3Cpolygon%20points%3D%22197.1%2C135.0%20227.5%2C159.0%20191.5%2C144.6%22%2F%3E%3Cpolygon%20points%3D%22184.6%2C151.5%20199.0%2C187.5%20175.0%2C157.1%22%2F%3E%3Cpolygon%20points%3D%22165.6%2C159.6%20160.0%2C198.0%20154.4%2C159.6%22%2F%3E%3Cpolygon%20points%3D%22145.0%2C157.1%20121.0%2C187.5%20135.4%2C151.5%22%2F%3E%3Cpolygon%20points%3D%22128.5%2C144.6%2092.5%2C159.0%20122.9%2C135.0%22%2F%3E%3Cpolygon%20points%3D%22120.4%2C125.6%2082.0%2C120.0%20120.4%2C114.4%22%2F%3E%3Cpolygon%20points%3D%22122.9%2C105.0%2092.5%2C81.0%20128.5%2C95.4%22%2F%3E%3Cpolygon%20points%3D%22135.4%2C88.5%20121.0%2C52.5%20145.0%2C82.9%22%2F%3E%3Cpolygon%20points%3D%22154.4%2C80.4%20160.0%2C42.0%20165.6%2C80.4%22%2F%3E%3Cpolygon%20points%3D%22175.0%2C82.9%20199.0%2C52.5%20184.6%2C88.5%22%2F%3E%3Cpolygon%20points%3D%22191.5%2C95.4%20227.5%2C81.0%20197.1%2C105.0%22%2F%3E%3Ccircle%20cx%3D%22160%22%20cy%3D%22120%22%20r%3D%2236%22%2F%3E%3C%2Fg%3E%3Ccircle%20cx%3D%22160%22%20cy%3D%22120%22%20r%3D%2236%22%20fill%3D%22none%22%20stroke%3D%22%23000095%22%20stroke-width%3D%224%22%2F%3E%3C%2Fsvg%3E";function fix(){document.querySelectorAll('img').forEach(function(img){var alt=(img.getAttribute('alt')||'').toUpperCase();var card=img.closest('.server-card,tr');var txt=card?card.textContent:'';if((alt==='TW'||(alt==='CN'&&txt.includes('台灣')))&&!img.dataset.roc){img.dataset.roc='1';img.src=SRC;img.alt='TW';img.title='台灣';}});}fix();new MutationObserver(fix).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','alt']});setInterval(function(){if(!document.hidden)fix();},30000);})();
 // Hunan city-level latency (TCP 443) injected into each server card.
 // Data: cf-route-updater /city-ping, reported by each VPS every 2 min.
 (function () {
@@ -330,7 +333,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         groups.multination = groups.multination.filter(function (k) { return !seen[k]; });
       var checked = entry.checked_at ? new Date(entry.checked_at) : null;
       var checkedTxt = checked && !isNaN(checked)
-        ? '檢測於 ' + checked.toLocaleString('zh-TW', {hour12:false, month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) + ' · 每 6 小時更新'
+        ? '檢測於 ' + checked.toLocaleString('zh-TW', {hour12:false, month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) + ' · 每 3 小時更新' + ((Date.now()-checked.getTime()>3.5*3600000)?' · ⚠數據偏舊':'')
         : '';
       var html = '<div class="stream-title">' + sico('film','pink') + '<span>串流解鎖</span>' +
         (checkedTxt ? '<span class="stream-checked">' + checkedTxt + '</span>' : '') + '</div>';
@@ -349,7 +352,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     }).catch(function () { /* keep last data */ });
   }
   load();
-  setInterval(load, 300000);
+  setInterval(function(){if(!document.hidden)load();},120000);
   new MutationObserver(render).observe(document.documentElement, { childList: true, subtree: true });
 })();
 
@@ -1627,7 +1630,7 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
     if(box)return box;
     box=el('div');box.id='koala-arena';
     box.appendChild(el('div','ka-title','線路擂台 · 湖南用哪台最快'));
-    box.appendChild(el('div','ka-sub','綜合分 = 延遲 + 丟包%×10ms · 分低者勝 · 每行標出最快一台 · 每 20 秒更新'));
+    box.appendChild(el('div','ka-sub','綜合分 = 近8次中位延遲 + 丟包%×10ms · 分低者勝 · 丟包為TCP探測樣本率(0%=樣本內無丟失) · 每 20 秒更新'));
     var scale=el('div','ka-scale');
     scale.appendChild(el('span',null,'15ms · 快'));
     scale.appendChild(el('span','ka-grad'));
@@ -1689,7 +1692,11 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
         var on=s.last_updated&&(Date.now()-s.last_updated<180000);
         if(!on||typeof s[c.key]!=='number')return null;
         var loss=typeof s[c.loss]==='number'?s[c.loss]:0;
-        return s[c.key]+loss*10;
+        // v79 audit#10: rank by median of last 8 ping samples, not single noisy sample
+        var fk=c.key.replace('ping_','');var series=(s.ping||[]).slice(-8).map(function(r){return r[fk];}).filter(function(x){return typeof x==='number'&&x>0;}).sort(function(a,b){return a-b;});
+        var med=series.length?series[Math.floor(series.length/2)]:s[c.key];
+        s.__med=s.__med||{};s.__med[c.key]=med;
+        return med+loss*10;
       });
       var present=vals.filter(function(v){return v!=null;}).sort(function(a,b){return a-b;});
       var best=present.length?present[0]:null;
@@ -1856,7 +1863,8 @@ function order(){dedupe();var v=document.getElementById('koala-visitor');if(v&&v
   ['領域','Domain','領域'],
   ['小考拉的 VPS 探針 · 湖南三網延遲每 20 秒自動更新 · 線路標籤由 VPS 每 6 小時自動實測','Koala VPS Monitor · Hunan carrier latency updates every 20s · route labels measured by each VPS every 6h','小考拉 VPS 監視 · 湖南3キャリア遅延は20秒ごとに更新 · 回線ラベルは各VPSが6時間ごとに実測'],
   ['平安夜快樂！雪花飄飄，三台機器陪你過節 ','Merry Christmas Eve! Snow is falling, three servers keep you company ','クリスマスイブおめでとう！雪が舞い、3台のサーバーが一緒にお祝い '],
-  ['綜合分 = 延遲 + 丟包%×10ms · 分低者勝 · 每行標出最快一台 · 每 20 秒更新','Lower latency is faster · fastest marked per row · updates every 20s','遅延が低いほど速い · 各行の最速を表示 · 20秒ごとに更新'],
+  ['綜合分 = 近8次中位延遲 + 丟包%×10ms · 分低者勝 · 丟包為TCP探測樣本率(0%=樣本內無丟失) · 每 20 秒更新','Score = median latency (last 8) + loss%×10ms · lowest wins · loss = TCP probe sample rate','スコア = 直近8回中央値 + ロス%×10ms · 低いほど勝ち'],
+  ['串流解鎖','Streaming unlock','配信解錠'],['檢測於','Checked','確認'],['每 3 小時更新','updates every 3h','3時間ごとに更新'],['數據偏舊','stale','古いデータ'],['線路擂台 · 湖南用哪台最快','Route arena · fastest to Hunan','回線アリーナ'],['本月流量','Monthly traffic','今月の通信量'],['磁碟','Disk','ディスク'],['負載 / 連接','Load / conn','負荷 / 接続'],
   ['弧線從湖南出發流向三台 VPS · 圖例是即時湖南電信延遲 · 可以拖動旋轉地球','Arcs flow from Hunan to the three VPS · legend shows live Hunan Telecom latency · drag to spin','弧は湖南から3台のVPSへ · 凡例は湖南電信のリアルタイム遅延 · ドラッグで回転'],
   ['🎆 跨年夜！倒數迎接新的一年','🎆 New Year Eve! Counting down to a new year','🎆 大晦日！新年へのカウントダウン'],
   ['🎉 新年快樂！新的一年線路繼續快','🎉 Happy New Year! May routes stay fast','🎉 あけましておめでとう！今年も回線が速くありますように'],

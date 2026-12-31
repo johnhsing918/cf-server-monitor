@@ -60,7 +60,17 @@ function withoutPrivateServerFields(server) {
   delete item.bandwidth;
   delete item.note;
   delete item.auto_update;
+  // v79 audit#5: IPs already reduced to reachability 1/0; also drop internal-only fields
+  delete item.history_partition_id;
+  delete item.rx_correction;
+  delete item.tx_correction;
   return normalizePublicIpFields(item);
+}
+function fixTimestamp(server){
+  // v79 audit#15: servers.timestamp stale/0; authoritative is last_updated (metrics ts)
+  const lu=Number(server.last_updated||0);
+  if(lu>0) server.timestamp=lu;
+  return server;
 }
 
 function normalizeLatestReportSample(sample) {
@@ -206,7 +216,7 @@ export async function handleServerAPI(request, env, sys) {
     long_history_points: Number(normalizeLongHistoryPoints(sys.long_history_points))
   };
   
-  return createSuccessResponse(omitNullLossProbeFields(withoutPrivateServerFields(server)));
+  return createSuccessResponse(omitNullLossProbeFields(fixTimestamp(withoutPrivateServerFields(server))));
 }
 
 export async function handleServersAPI(request, env, sys) {
@@ -246,6 +256,7 @@ export async function handleServersAPI(request, env, sys) {
       mergeMetricsIntoServer(server, latestMetrics);
     }
     normalizePublicIpFields(server);
+    fixTimestamp(server);
     
     if (isOnline) {
       globalOnline++;

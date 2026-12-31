@@ -213,6 +213,8 @@ export default {
         }
         return new Response(method === 'HEAD' ? null : assetRes.body, { status: assetRes.status, headers });
       }
+      // v79 audit#2: missing asset must 404, not SPA-fallback HTML (masked backup entry bug)
+      return new Response(JSON.stringify({error:'not_found',path}),{status:404,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
     }
 
     const corsAllowedOrigins = getCorsAllowedOrigins(env);
@@ -483,6 +485,10 @@ export default {
       }
     }
 
+    // v79 audit#2: unknown API / file-like paths 404 JSON; only SPA routes serve frontend
+    if (path.startsWith('/api/') || path.startsWith('/admin/api') || /\.[a-z0-9]{1,8}$/i.test(path)) {
+      return applyCors(createNotFoundResponse(), request, corsAllowedOrigins);
+    }
     const fullSettings = await loadSettings(env.DB);
     const frontendResponse = await serveFrontend(request, env, fullSettings);
     return applyCors(frontendResponse, request, corsAllowedOrigins);
